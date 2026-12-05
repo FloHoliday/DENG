@@ -1,6 +1,7 @@
--- Grain: (session_key, driver_number, lap_number). Running position at the end of each lap.
+-- Fact. Grain: (session_key, driver_number, lap_number). Running position at the end of each lap.
 SELECT
     l.session_key,
+    l.race_date,
     l.driver_number,
     l.lap_number,
     -- Order in which the cars crossed the line to complete this lap. Unique by

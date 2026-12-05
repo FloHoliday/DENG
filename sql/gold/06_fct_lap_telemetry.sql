@@ -1,7 +1,7 @@
--- Grain: (session_key, driver_number, lap_number). Lap-level car telemetry from about
+-- Fact. Grain: (session_key, driver_number, lap_number). Lap-level car telemetry from about
 -- 0.8M car_data samples per race.
 WITH laps AS (
-    SELECT session_key, driver_number, lap_number, date_start, date_end
+    SELECT session_key, race_date, driver_number, lap_number, date_start, date_end
     FROM fct_lap
 ),
 -- Samples only carry a timestamp. Lap starts are mixed into the same ordered stream,
@@ -44,6 +44,7 @@ samples AS (
 )
 SELECT
     l.session_key,
+    l.race_date,
     s.driver_number,
     s.lap_number,
     count(*) AS n_samples,
@@ -62,4 +63,4 @@ SELECT
 FROM samples AS s
 JOIN laps AS l USING (driver_number, lap_number)
 WHERE s.date < l.date_end
-GROUP BY l.session_key, s.driver_number, s.lap_number
+GROUP BY l.session_key, l.race_date, s.driver_number, s.lap_number

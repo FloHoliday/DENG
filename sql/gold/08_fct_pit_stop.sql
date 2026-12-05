@@ -1,4 +1,4 @@
--- Grain: (session_key, driver_number, lap_number) of the in-lap. One row per pit record.
+-- Fact. Grain: (session_key, driver_number, lap_number) of the in-lap. One row per pit record.
 -- Not every pit record is a real stop:
 --   is_red_flag: the car was in the pit lane during a red flag (all cars wait there, so
 --     the pit lane time is 20 to 40 minutes), or left it at the restart.
@@ -76,10 +76,8 @@ classified AS (
 )
 SELECT
     p.session_key,
-    s.season,
-    s.circuit_short_name,
+    r.race_date,
     p.driver_number,
-    in_lap.team_name,
     p.lap_number,
     p.lane_duration_s,
     p.stop_duration_s,
@@ -97,7 +95,7 @@ SELECT
         )
     END AS stop_number
 FROM classified AS p
-JOIN silver_sessions AS s USING (session_key)
+JOIN dim_race AS r USING (session_key)
 LEFT JOIN fct_lap AS in_lap
     ON in_lap.session_key = p.session_key
    AND in_lap.driver_number = p.driver_number

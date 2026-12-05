@@ -1,7 +1,8 @@
-"""Gold step: build the facts and the mart of every race whose silver data changed.
+"""Gold step: build the star schema and the mart of every race whose silver data changed.
 
-The SQL in sql/gold/ is the v0.2 core + marts model, run per race. A race is checked as
-a whole before any of its tables is published; readers keep the previous version until then.
+The SQL in sql/gold/ runs per race: the dimensions (dim_race, dim_driver), the facts (fct_*,
+keys and measures only) and the wide mart built from them. A race is checked as a whole
+before any of its tables is published; readers keep the previous version until then.
 """
 
 from pyspark.sql import DataFrame, SparkSession
@@ -15,6 +16,8 @@ SILVER_TABLES = [
     "position", "intervals", "session_result", "starting_grid", "car_data",
 ]  # fmt: skip
 KEYS = {
+    "dim_race": "session_key",
+    "dim_driver": "session_key, driver_number",
     "fct_neutralisation": "session_key, kind, start_date",
     "fct_lap": "session_key, driver_number, lap_number",
     "fct_lap_position": "session_key, driver_number, lap_number",
@@ -27,8 +30,47 @@ KEYS = {
     "mart_race_outcome": "session_key, driver_number",
 }
 # Tables every race must have rows in (a race can have no neutralisation, swap or undercut).
-NOT_EMPTY = ["fct_lap", "fct_lap_position", "fct_lap_telemetry", "fct_stint",
-             "fct_race_result", "mart_race_outcome"]  # fmt: skip
+NOT_EMPTY = ["dim_race", "dim_driver", "fct_lap", "fct_lap_position", "fct_lap_telemetry",
+             "fct_stint", "fct_race_result", "mart_race_outcome"]  # fmt: skip
+# The driver columns of each fact; each must find its row in dim_driver (a swap or an
+# undercut joins dim_driver twice: once per driver role).
+DRIVER_KEYS = {
+    "fct_lap": ["driver_number"],
+    "fct_lap_position": ["driver_number"],
+    "fct_lap_telemetry": ["driver_number"],
+    "fct_stint": ["driver_number"],
+    "fct_pit_stop": ["driver_number"],
+    "fct_race_result": ["driver_number"],
+    "fct_position_swap": ["gaining_driver", "losing_driver"],
+    "fct_undercut_attempt": ["driver_number", "defending_driver"],
+}
+FACTS = [t for t in KEYS if t.startswith("fct_")]
+
+
+def orphan_checks(spark: SparkSession) -> list[Check]:
+    """Every fact row finds its race and its drivers: a missing dimension row would drop
+    the fact from every join (or show it without a name), so it blocks the race."""
+    races = [
+        sql_check(
+            spark,
+            f"{fact}: every session_key is in dim_race",
+            f"""SELECT count(*), concat_ws(', ', collect_set(f.session_key))
+                FROM {fact} AS f LEFT ANTI JOIN dim_race AS r USING (session_key)""",
+        )
+        for fact in FACTS
+    ]
+    drivers = [
+        sql_check(
+            spark,
+            f"{fact}: every {column} is in dim_driver",
+            f"""SELECT count(*), concat_ws(', ', slice(collect_set(f.{column}), 1, 5))
+                FROM {fact} AS f LEFT ANTI JOIN dim_driver AS d
+                    ON d.session_key = f.session_key AND d.driver_number = f.{column}""",
+        )
+        for fact, columns in DRIVER_KEYS.items()
+        for column in columns
+    ]
+    return races + drivers
 
 
 def upstream(spark: SparkSession) -> DataFrame:
@@ -49,6 +91,16 @@ def checks(spark: SparkSession) -> list[Check]:
         *(
             Check(f"{table}: has rows", int(spark.table(table).isEmpty()))
             for table in NOT_EMPTY
+        ),
+        *orphan_checks(spark),
+        # The mart joins the dimensions to fct_race_result: a duplicate dimension key
+        # would add rows, a wrong join type would lose some.
+        sql_check(
+            spark,
+            "mart_race_outcome: one row per row of fct_race_result",
+            """SELECT int(m.n <> r.n), m.n || ' mart rows, ' || r.n || ' results'
+               FROM (SELECT count(*) AS n FROM mart_race_outcome) AS m,
+                    (SELECT count(*) AS n FROM fct_race_result) AS r""",
         ),
         # Per race, OpenF1 misses the stint of up to 2 % of laps (v0.2: 263 of 97,018
         # laps in 87 races); a broken stint match would miss far more.

@@ -345,7 +345,7 @@ it; a `warn` check is only logged. All checks print in one format, e.g.
 |--------|-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
 | bronze | rows = `_SUCCESS` counts · one row per key: laps, stints, pit · race has a result and a starting grid · compound in the known set · warn: drivers outside 18–22, grid shorter than the driver list                                |
 | silver | speed 0–400, `throttle_pct` 0–100, `n_gear` 0–8, tyre age ≥ 0 · every gap is seconds or `+N LAP(S)` · warn: timestamps more than 2 h outside the race, `n_gear` glitches set to NULL                                           |
-| gold   | one row per key in every table · every race has laps, telemetry, stints, results and the mart · ≤ 5 % of laps without a stint (warn > 1 %) · tyre age ≥ 0 · served penalties matched to a pit record · outcome split adds up |
+| gold   | one row per key in every table · every fact row finds its race in `dim_race` and its driver(s) in `dim_driver` · the mart has exactly one row per race result · every race has laps, telemetry, stints, results and the mart · ≤ 5 % of laps without a stint (warn > 1 %) · tyre age ≥ 0 · served penalties matched to a pit record · outcome split adds up |
 
 **Fail fast:** if `fetch` cannot complete every session, the run stops there and nothing
 is loaded. A rerun skips everything that is already complete.
@@ -415,7 +415,7 @@ Spark builds the finished tables and publishes them there. BigQuery itself does 
 transformation, so from BigQuery's side that last step is ETL.
 
 ```text
-raw (JSON files)  →  bronze (typed)  →  silver (cleaned)  →  gold (facts + mart, for the strategist)
+raw (JSON files)  →  bronze (typed)  →  silver (cleaned)  →  gold (star schema + mart, for the strategist)
 ```
 
 | Layer    | Format                         | Content                                                                                       |
@@ -423,13 +423,85 @@ raw (JSON files)  →  bronze (typed)  →  silver (cleaned)  →  gold (facts +
 | `raw`    | JSON files + `_SUCCESS`        | the API responses, unchanged                                                                  |
 | `bronze` | Delta tables, one per endpoint | one typed column per API field, schema enforced on write                                      |
 | `silver` | Delta tables, one per endpoint | renaming, typing and cleaning only, no joins ([`sql/silver/`](sql/silver))                    |
-| `gold`   | Delta tables                   | the facts and the mart ([`sql/gold/`](sql/gold)); moves to BigQuery once GCP is available    |
+| `gold`   | Delta tables                   | star schema (2 dimensions, 9 facts) and the mart ([`sql/gold/`](sql/gold)); moves to BigQuery once GCP is available |
 
 Delta Lake adds ACID commits, schema enforcement and time travel on top of Parquet:
 `replaceWhere` swaps one race's rows in one commit, and `DESCRIBE HISTORY` shows every
 write. Delta does not enforce primary keys, so each stage checks the grain itself.
 
-### 7.1 Facts (gold)
+### 7.1 Star schema (gold)
+
+Gold is a star schema: the **facts** hold keys and measures, the two **dimensions** hold
+the descriptive attributes (season, circuit, driver name, team) that the facts used to
+repeat in every row. `mart_race_outcome` is built from the star and stays wide on purpose
+(see 7.3).
+
+```mermaid
+erDiagram
+    dim_race ||--o{ dim_driver : "session_key"
+    dim_race ||--o{ fct_neutralisation : "session_key"
+    dim_race ||--o{ fct_lap : "session_key"
+    dim_driver ||--o{ fct_lap : "session_key, driver_number"
+    dim_driver ||--o{ fct_lap_position : "session_key, driver_number"
+    dim_driver ||--o{ fct_lap_telemetry : "session_key, driver_number"
+    dim_driver ||--o{ fct_stint : "session_key, driver_number"
+    dim_driver ||--o{ fct_pit_stop : "session_key, driver_number"
+    dim_driver ||--o{ fct_race_result : "session_key, driver_number"
+    dim_driver ||--o{ fct_position_swap : "gaining_driver / losing_driver"
+    dim_driver ||--o{ fct_undercut_attempt : "driver_number / defending_driver"
+```
+
+| Dimension    | Grain (one row = …)    | Key                              | Attributes                                                                                                              |
+|--------------|------------------------|----------------------------------|-------------------------------------------------------------------------------------------------------------------------|
+| `dim_race`   | one race               | `session_key`                    | `race_date`, `meeting_key`, `season`, `circuit_short_name`, `meeting_name`, `country_name`, start/end time, `total_laps` |
+| `dim_driver` | one driver in one race | (`session_key`, `driver_number`) | `name_acronym`, `full_name`, `team_name`                                                                                |
+
+**Which fact joins which dimension:** every fact joins `dim_race` on `session_key`.
+Every fact with a driver joins `dim_driver` on (`session_key`, driver column);
+`fct_position_swap` and `fct_undercut_attempt` join it **twice**, once per driver role
+(gaining/losing, attacker/defender). `fct_neutralisation` has no driver and joins only
+`dim_race`.
+
+**Design decisions:**
+
+- **Natural keys** (`session_key`, `driver_number`) instead of surrogate keys: they come
+  from one source (OpenF1), are stable, and no history is kept, so a surrogate key would
+  add a lookup without adding information.
+- **`dim_driver` per race, not per person:** drivers can change teams during a season,
+  and a driver number is not guaranteed to stay with one person. OpenF1 delivers the
+  drivers per session, so every race shows the team the driver actually drove for. That
+  is why no slowly changing dimension (SCD type 2 history rows) is needed.
+- **No date dimension:** the race is the time axis; `dim_race` carries the date and
+  season. **No compound dimension:** five values, a plain column in the facts is enough.
+- **`race_date` stays in every fact** (a small, deliberate denormalisation): it is the
+  partition column when gold is published to BigQuery, and BigQuery can only partition a
+  table by one of its own columns.
+- **Checks** (gold step): dimension keys are unique, and every fact row finds its race
+  and its driver(s), so a missing dimension row blocks the race instead of silently
+  dropping facts from joins or showing them without a name.
+
+Example (fact + both dimensions): the five stints with the highest tyre degradation of
+a race.
+
+```sql
+SELECT r.season, r.circuit_short_name, d.name_acronym, d.team_name,
+       f.compound, f.stint_length, f.deg_s_per_lap
+FROM gold.fct_stint AS f
+JOIN gold.dim_race AS r USING (session_key)
+JOIN gold.dim_driver AS d USING (session_key, driver_number)
+WHERE r.circuit_short_name = 'Singapore' AND r.season = 2023
+  AND f.deg_s_per_lap IS NOT NULL
+ORDER BY f.deg_s_per_lap DESC
+LIMIT 5
+```
+
+### 7.2 Facts (gold)
+
+All facts start with `session_key` and `race_date`. Some are **events from the source**
+(`fct_lap`, `fct_pit_stop`, `fct_race_result`, `fct_neutralisation`), others are
+**derived by our rules** at a different grain (`fct_lap_telemetry`, `fct_stint`,
+`fct_lap_position`, `fct_position_swap`, `fct_undercut_attempt`); each is still one
+measurable thing per row, which is what the mart and analyses aggregate.
 
 | Model                  | Grain                                         | Content                                                                                                               |
 |------------------------|-----------------------------------------------|-----------------------------------------------------------------------------------------------------------------------|
@@ -463,7 +535,7 @@ write. Delta does not enforce primary keys, so each stage checks the grain itsel
 - Degradation per stint = slope of fuel-corrected lap time over tyre age (clean laps
   only, at least 5), so every driver is only compared with themselves.
 
-### 7.2 Mart (gold)
+### 7.3 Mart (gold)
 
 `mart_race_outcome`, grain (race, driver). It splits each driver's result,
 `positions_gained = grid - finish`, into four parts that add up exactly (a gold check
@@ -622,7 +694,7 @@ terraform init && terraform apply
 │                             stage.py (per-race build), checks.py, spark.py (session, LAKE_URI)
 ├── sql/
 │   ├── silver/               one SELECT per silver table
-│   └── gold/                 one SELECT per fact and the mart, run in name order
+│   └── gold/                 one SELECT per dimension, fact and the mart, run in name order
 └── terraform/                GCP bucket, BigQuery dataset, service account
 ```
 
@@ -660,5 +732,6 @@ The lake is not in the repo folder: it lives in the Docker volume `deng_raw_data
   makes every stage rebuild it.
 - A race's tables are replaced one Delta commit per table, not in one transaction across
   tables. The bookmark is written last, so a race that fails half-way is rebuilt.
-- The star-schema keys and the BigQuery partitioning/clustering follow after the
-  modelling lecture; for now the facts use the natural keys and carry the driver's names.
+- The star schema uses natural keys and a per-race driver dimension (no person-level
+  driver key): following one driver across seasons goes through `name_acronym`. The
+  BigQuery partitioning (by `race_date`) and clustering follow with the GCP move.

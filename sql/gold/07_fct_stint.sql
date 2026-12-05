@@ -1,4 +1,4 @@
--- Grain: (session_key, driver_number, stint_number).
+-- Fact. Grain: (session_key, driver_number, stint_number).
 WITH lap_stats AS (
     SELECT
         l.session_key,
@@ -21,11 +21,8 @@ WITH lap_stats AS (
 )
 SELECT
     st.session_key,
-    s.season,
-    s.circuit_short_name,
+    r.race_date,
     st.driver_number,
-    d.name_acronym,
-    d.team_name,
     st.stint_number,
     st.compound,
     st.is_slick,
@@ -42,7 +39,5 @@ SELECT
     ls.avg_lift_coast_s,
     ls.avg_track_temperature
 FROM silver_stints AS st
-JOIN silver_sessions AS s USING (session_key)
-LEFT JOIN silver_drivers AS d USING (session_key, driver_number)
+JOIN dim_race AS r USING (session_key)
 LEFT JOIN lap_stats AS ls USING (session_key, driver_number, stint_number)
-WHERE s.is_race
