@@ -1,4 +1,5 @@
--- Mart: how do tyre and pit strategy and on-track position changes decide race outcomes?
+-- Mart (wide, denormalised serving table built from the star: facts + dim_race + dim_driver).
+-- Question: how do tyre and pit strategy and on-track position changes decide race outcomes?
 -- Grain: (session_key, driver_number). One row per driver per race.
 --
 -- positions_gained (grid - finish) is split into four parts that add up exactly
@@ -125,12 +126,18 @@ undercuts AS (
 outcome AS (
     SELECT
         r.*,
+        dr.season,
+        dr.circuit_short_name,
+        dd.name_acronym,
+        dd.team_name,
         lap1.position AS lap1_position,
         ll.last_lap,
         ll.last_lap_position,
         r.finish_position IS NOT NULL AND r.grid_position IS NOT NULL AND NOT r.dsq
             AND lap1.position IS NOT NULL AS is_split
     FROM fct_race_result AS r
+    JOIN dim_race AS dr USING (session_key)
+    LEFT JOIN dim_driver AS dd USING (session_key, driver_number)
     LEFT JOIN fct_lap_position AS lap1
         ON lap1.session_key = r.session_key
        AND lap1.driver_number = r.driver_number
@@ -140,6 +147,7 @@ outcome AS (
 )
 SELECT
     o.session_key,
+    o.race_date,
     o.season,
     o.circuit_short_name,
     o.driver_number,

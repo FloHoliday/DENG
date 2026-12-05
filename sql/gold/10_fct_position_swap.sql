@@ -1,4 +1,4 @@
--- Grain: (session_key, lap_number, gaining_driver, losing_driver).
+-- Fact. Grain: (session_key, lap_number, gaining_driver, losing_driver).
 -- Every swap of two cars between the end of the previous lap and the end of this lap
 -- (both completed both laps; lap 1 is the start, see mart_race_outcome), with its cause:
 --   pit:         one of the two cars was on a pit in- or out-lap
@@ -6,6 +6,7 @@
 --   on_track:    a real overtake under green flag
 SELECT
     a.session_key,
+    a.race_date,
     a.lap_number,
     a.driver_number AS gaining_driver,
     b.driver_number AS losing_driver,
