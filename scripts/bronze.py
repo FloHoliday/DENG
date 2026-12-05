@@ -1,4 +1,4 @@
-"""Step 3, bronze: load the complete sessions (_SUCCESS) of one meeting, or of all of <LAKE_URI>/raw, into typed Delta tables."""
+"""Step 4, bronze: load the complete sessions (_SUCCESS) of one meeting, or of all of <LAKE_URI>/raw, into typed Delta tables."""
 
 import argparse
 import sys

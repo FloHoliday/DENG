@@ -7,7 +7,7 @@ before any of its tables is published; readers keep the previous version until t
 
 from pyspark.sql import DataFrame, SparkSession
 
-from . import stage
+from . import bigquery, stage
 from .checks import Check, duplicates, sql_check
 
 STAGE = "gold"
@@ -155,9 +155,24 @@ def checks(spark: SparkSession) -> list[Check]:
     ]
 
 
+def to_bigquery(df: DataFrame, table: str, session_key: int) -> None:
+    """Copy one race of a gold table to BigQuery, into the race's day partition."""
+    race_date = spark_race_date(df.sparkSession)
+    bigquery.publish(df, table, session_key, race_date)
+
+
+def spark_race_date(spark: SparkSession):
+    # dim_race of the race being built: exactly one row (checked before publishing).
+    return spark.table("dim_race").first()["race_date"]
+
+
 def run(
     spark: SparkSession, full_refresh: bool = False, meeting_key: int | None = None
 ) -> int:
+    """Build gold in the lake; with BQ_DATASET set, also publish every race to BigQuery."""
+    publisher = to_bigquery if bigquery.enabled() else None
+    if full_refresh and publisher:
+        bigquery.drop_tables(list(KEYS))
     return stage.run(
         spark,
         STAGE,
@@ -167,4 +182,5 @@ def run(
         checks,
         full_refresh,
         meeting_key,
+        publisher,
     )

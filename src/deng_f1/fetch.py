@@ -123,10 +123,16 @@ def slug(text: str) -> str:
 
 
 def write_json(path: UPath, data: list | dict) -> None:
-    """Write to a temporary file first, so an interrupted run never leaves a truncated file behind."""
+    """Write the file so that an interrupted run never leaves a truncated file behind."""
+    text = json.dumps(data)
+    if path.protocol in ("gs", "gcs"):
+        # An object appears only once its upload is complete, and GCS has no folders.
+        path.write_text(text, encoding="utf-8")
+        return
+    # Local disk: write a temporary file first, then rename it (atomic).
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(path.name + ".tmp")
-    tmp.write_text(json.dumps(data), encoding="utf-8")
+    tmp.write_text(text, encoding="utf-8")
     tmp.replace(path)
 
 
