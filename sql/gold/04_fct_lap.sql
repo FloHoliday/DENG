@@ -1,10 +1,9 @@
--- Grain: one row per race lap of a driver (session_key, driver_number, lap_number).
+-- Fact. Grain: one row per race lap of a driver (session_key, driver_number, lap_number).
+-- Race attributes (season, circuit, total laps) are in dim_race, names and team in dim_driver.
 WITH race_laps AS (
     SELECT
         l.*,
-        s.season,
-        s.meeting_key,
-        s.circuit_short_name,
+        CAST(s.date_start AS DATE) AS race_date,
         max(l.lap_number) OVER (PARTITION BY l.session_key) AS total_laps,
         -- End of the lap: start of the driver's next lap, or start + duration on the last
         -- lap and when the next lap is missing in the source (a few laps are).
@@ -75,8 +74,6 @@ lap_weather AS (
 enriched AS (
     SELECT
         rl.*,
-        d.name_acronym,
-        d.team_name,
         st.stint_number,
         st.compound,
         st.is_slick,
@@ -87,7 +84,6 @@ enriched AS (
         w.air_temperature,
         coalesce(w.rainfall, false) AS rainfall
     FROM race_laps AS rl
-    LEFT JOIN silver_drivers AS d USING (session_key, driver_number)
     LEFT JOIN lap_stint AS st USING (session_key, driver_number, lap_number)
     LEFT JOIN pit_laps AS p USING (session_key, driver_number, lap_number)
     LEFT JOIN neutralised_laps AS nl USING (session_key, lap_number)
@@ -124,14 +120,10 @@ driver_pace AS (
 )
 SELECT
     c.session_key,
-    c.season,
-    c.meeting_key,
-    c.circuit_short_name,
+    -- Day of the race (UTC): the partition column when gold is published to BigQuery.
+    c.race_date,
     c.driver_number,
-    c.name_acronym,
-    c.team_name,
     c.lap_number,
-    c.total_laps,
     c.date_start,
     c.date_end,
     c.lap_duration AS lap_duration_s,

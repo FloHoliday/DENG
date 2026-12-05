@@ -1,16 +1,15 @@
--- Grain: (session_key, driver_number, lap_number) of the attacker's green-flag stop.
+-- Fact. Grain: (session_key, driver_number, lap_number) of the attacker's green-flag stop.
 -- Undercut attempt: A is directly behind B at the end of the lap before A's stop, and B
 -- stops 1 to 3 laps later. Success: A is ahead of B at the end of B's out-lap.
 -- Both stops are real green-flag stops. If B stops more than once in that window (e.g.
 -- PER at Suzuka 2023), only B's first stop counts.
 SELECT
-    session_key, season, circuit_short_name, driver_number, lap_number,
+    session_key, race_date, driver_number, lap_number,
     defending_driver, laps_later, is_success
 FROM (
     SELECT
         a_stop.session_key,
-        a_stop.season,
-        a_stop.circuit_short_name,
+        a_stop.race_date,
         a_stop.driver_number,
         a_stop.lap_number,
         b_stop.driver_number AS defending_driver,

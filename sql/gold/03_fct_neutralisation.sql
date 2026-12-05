@@ -1,4 +1,4 @@
--- Grain: (session_key, kind, start_date). One row per Safety Car, VSC or red-flag period.
+-- Fact. Grain: (session_key, kind, start_date). One row per Safety Car, VSC or red-flag period.
 -- A period lasts from its start message until the next start/end message of that race
 -- (lap numbers are the leader's).
 -- Race control can send a message twice: keep one per (race, event, time) ...
@@ -42,10 +42,13 @@ events AS (
 )
 SELECT
     session_key,
+    -- Day of the race (UTC): the partition column when gold is published to BigQuery.
+    r.race_date,
     event AS kind,
     date AS start_date,
     next_date AS end_date,
     lap_number AS start_lap,
     coalesce(next_lap, lap_number) AS end_lap
 FROM events
+JOIN dim_race AS r USING (session_key)
 WHERE event IN ('SC', 'VSC', 'RED')
