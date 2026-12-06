@@ -13,3 +13,14 @@ variable "bucket_name" {
   description = "Globally unique name of the lake bucket (raw/, bronze/, silver/)"
   type        = string
 }
+
+variable "viewers" {
+  description = "Reviewers with read-only access to the lake and gold, as IAM members, e.g. [\"user:teacher@hslu.ch\", \"group:peer-team@example.com\"]"
+  type        = list(string)
+  default     = []
+
+  validation {
+    condition     = alltrue([for m in var.viewers : can(regex("^(user|group):[^@]+@[^@]+$", m))])
+    error_message = "Each viewer must look like user:name@example.com or group:name@example.com."
+  }
+}
