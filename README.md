@@ -42,23 +42,37 @@ a race weekend.
 
 | Way | What you see | You need | Time |
 |---|---|---|---|
-| **A. Look at our results** | our real lake (GCS) and gold tables (BigQuery), the verification queries in [2.3](#23-query-the-data) and [7.4](#74-partitioning-and-clustering-bigquery) | a Google account that we added as a reviewer (read-only) | 5 min |
+| **A. Look at our results** | our real gold tables in BigQuery, with the verification queries in [2.3](#23-query-the-data) and [7.4](#74-partitioning-and-clustering-bigquery) | any Google account (no request, no billing: the free BigQuery sandbox is enough) | 5 min |
 | **B. Reproduce it fully in your own GCP project** | the whole pipeline: Terraform creates your bucket and dataset, Kestra fetches races from OpenF1 into your bucket and publishes them to your BigQuery | a GCP project with billing (a few USD at most), Docker, gcloud, Terraform | 30 min setup + about 5 min per race |
 | **C. Run it locally without GCP** | the same pipeline, but the lake stays in a Docker volume and gold is not published to BigQuery | Docker only | 15 min setup + about 5 min per race |
 
-**A. Look at our results (read-only).** Send your Google account to one of us; we add it
-to `viewers` in Terraform (bucket object viewer, BigQuery data viewer and job user on our
-project `deng-f1-hs26`, nothing else). Then:
+**A. Look at our results (read-only).** Our BigQuery dataset `deng-f1-hs26.gold` is
+readable by anyone signed in with a Google account, like Google's public datasets (the
+source data is public; read-only; your queries run in your own project, so they cost us
+nothing and you nothing within the free tier):
 
-1. Open the [BigQuery console](https://console.cloud.google.com/bigquery?project=deng-f1-hs26)
-   (signed in with that account), project `deng-f1-hs26`, dataset `gold`.
-2. Run the queries in [2.3](#23-query-the-data): the row counts of the reference race and
-   the Singapore split must match the numbers printed there. Then the partition query in
-   [7.4](#74-partitioning-and-clustering-bigquery) (one partition per race).
-3. Optional: browse the lake in the
-   [Cloud Storage console](https://console.cloud.google.com/storage/browser/deng-f1-hs26-lake?project=deng-f1-hs26)
-   (`raw/` = the unchanged API responses, `bronze/`, `silver/`, `gold/` = Delta tables), or
-   `gcloud storage ls gs://deng-f1-hs26-lake/raw/2026/`.
+1. Open the [BigQuery console](https://console.cloud.google.com/bigquery) with any Google
+   account. Without a GCP project, accept the free **BigQuery sandbox** when asked (no
+   billing needed).
+2. In a new SQL tab, run this check (it must return 34 or more races, one row per race):
+
+   ```sql
+   SELECT season, COUNT(*) AS races
+   FROM `deng-f1-hs26.gold.dim_race`
+   GROUP BY season
+   ORDER BY season
+   ```
+
+3. Run the queries in [2.3](#23-query-the-data) and the partition query in
+   [7.4](#74-partitioning-and-clustering-bigquery), writing `` `deng-f1-hs26.gold.` ``
+   instead of `gold.` (e.g. `` FROM `deng-f1-hs26.gold.fct_lap` ``). The row counts of the
+   reference race and the Singapore split must match the numbers printed there.
+4. To browse the table list, click **+ Add** (or **Add data**) → *Star a project by name* →
+   `deng-f1-hs26`.
+
+The lake bucket (raw JSON and Delta tables) stays private. Reviewers who also want to
+browse it can send us their Google account: we add it to `viewers` in Terraform
+(bucket object viewer, BigQuery data viewer and job user), see [Cloud setup](#11-cloud-setup-terraform).
 
 **B. Reproduce it fully** in your own project: follow the [quick start](#1-quick-start-run-it-on-your-laptop)
 below, all six steps. Step 2 creates your own bucket, dataset and service account; nothing
@@ -791,7 +805,8 @@ Problems we found in v0.2 (and verified) and how v1.0 fixes them:
 | BigQuery dataset `gold` | `europe-west6`, holds the gold tables the pipeline publishes |
 | service account `f1-pipeline` | may read and write objects in that bucket only, write tables in `gold` only, and run BigQuery jobs (loads): least privilege |
 | APIs | Storage, BigQuery, IAM and Cloud Resource Manager switched on in the project |
-| reviewers (`viewers`) | optional list of Google accounts (`user:…`/`group:…`) with **read-only** access: objects in the bucket, data in `gold`, running queries; for instructors and peer teams ([way A](#0-three-ways-to-check-this-project)) |
+| public gold (`public_gold`) | optional: dataset `gold` readable by any signed-in Google account (`allAuthenticatedUsers`), read-only; readers' queries run in their own project. On for our project ([way A](#0-three-ways-to-check-this-project)) |
+| reviewers (`viewers`) | optional list of Google accounts (`user:…`/`group:…`) with **read-only** access: objects in the bucket, data in `gold`, running queries in our project; for reviewers who also want to see the lake |
 
 - **Adding a reviewer:** add `"user:name@example.com"` to `viewers` in `terraform.tfvars`,
   then `terraform apply` (3 resources per reviewer). Removing them from the list and
