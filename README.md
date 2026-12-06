@@ -16,7 +16,11 @@ a race weekend.
 > read and write only GCP. Without GCP settings the same pipeline runs fully locally
 > (lake in a Docker volume, no BigQuery), for development. v0.2 (PostgreSQL) is tag `v0.2.0`.
 
+**Reviewers (instructors, peer teams): [three ways to check this project](#0-three-ways-to-check-this-project)**, from 5 minutes without any setup to a full run in your own GCP project.
+
 **Contents**
+
+0. [Three ways to check this project](#0-three-ways-to-check-this-project)
 
 1. [Quick start: run it on your laptop](#1-quick-start-run-it-on-your-laptop)
 2. [Verify the result](#2-verify-the-result)
@@ -33,6 +37,37 @@ a race weekend.
 13. [Limitations](#13-limitations)
 
 ---
+
+## 0. Three ways to check this project
+
+| Way | What you see | You need | Time |
+|---|---|---|---|
+| **A. Look at our results** | our real lake (GCS) and gold tables (BigQuery), the verification queries in [2.3](#23-query-the-data) and [7.4](#74-partitioning-and-clustering-bigquery) | a Google account that we added as a reviewer (read-only) | 5 min |
+| **B. Reproduce it fully in your own GCP project** | the whole pipeline: Terraform creates your bucket and dataset, Kestra fetches races from OpenF1 into your bucket and publishes them to your BigQuery | a GCP project with billing (a few USD at most), Docker, gcloud, Terraform | 30 min setup + about 5 min per race |
+| **C. Run it locally without GCP** | the same pipeline, but the lake stays in a Docker volume and gold is not published to BigQuery | Docker only | 15 min setup + about 5 min per race |
+
+**A. Look at our results (read-only).** Send your Google account to one of us; we add it
+to `viewers` in Terraform (bucket object viewer, BigQuery data viewer and job user on our
+project `deng-f1-hs26`, nothing else). Then:
+
+1. Open the [BigQuery console](https://console.cloud.google.com/bigquery?project=deng-f1-hs26)
+   (signed in with that account), project `deng-f1-hs26`, dataset `gold`.
+2. Run the queries in [2.3](#23-query-the-data): the row counts of the reference race and
+   the Singapore split must match the numbers printed there. Then the partition query in
+   [7.4](#74-partitioning-and-clustering-bigquery) (one partition per race).
+3. Optional: browse the lake in the
+   [Cloud Storage console](https://console.cloud.google.com/storage/browser/deng-f1-hs26-lake?project=deng-f1-hs26)
+   (`raw/` = the unchanged API responses, `bronze/`, `silver/`, `gold/` = Delta tables), or
+   `gcloud storage ls gs://deng-f1-hs26-lake/raw/2026/`.
+
+**B. Reproduce it fully** in your own project: follow the [quick start](#1-quick-start-run-it-on-your-laptop)
+below, all six steps. Step 2 creates your own bucket, dataset and service account; nothing
+touches our project.
+
+**C. Locally without GCP:** follow the quick start but skip step 2 and leave `LAKE_URI`,
+`BQ_DATASET` and `GCP_KEY_FILE` in `.env` empty. Check the result with
+`docker compose run --rm code scripts/gold.py` (see [2.2](#22-run-the-checks-yourself));
+the BigQuery queries in 2.3 do not apply.
 
 ## 1. Quick start: run it on your laptop
 
@@ -61,16 +96,17 @@ cd DENG
 
 ### Step 2: create the cloud resources (Terraform)
 
-Log in once (a browser opens) and let Terraform create the bucket, the BigQuery dataset
-`gold` and the service account the pipeline runs as (details in
-[Cloud setup](#11-cloud-setup-terraform)):
+You need a GCP project with **billing enabled** (a few USD at most) in which your account
+may create resources (Owner or Editor). Log in once (a browser opens) and let Terraform
+create the bucket, the BigQuery dataset `gold` and the service account the pipeline runs as
+(details in [Cloud setup](#11-cloud-setup-terraform)):
 
 ```sh
 gcloud auth application-default login
 cd terraform
 cp terraform.tfvars.example terraform.tfvars   # set project_id and a globally unique bucket_name
 terraform init
-terraform apply                                # review the plan (9 to add), type yes
+terraform apply                                # review the plan (10 to add), type yes
 ```
 
 Then create the service account's key **outside the repository** (it never gets committed):
@@ -754,8 +790,12 @@ Problems we found in v0.2 (and verified) and how v1.0 fixes them:
 | bucket (the lake) | `europe-west6` (Zurich), not public, object versioning as a safety net for raw files (old versions deleted after 90 days) |
 | BigQuery dataset `gold` | `europe-west6`, holds the gold tables the pipeline publishes |
 | service account `f1-pipeline` | may read and write objects in that bucket only, write tables in `gold` only, and run BigQuery jobs (loads): least privilege |
-| APIs | Storage, BigQuery and IAM switched on in the project |
+| APIs | Storage, BigQuery, IAM and Cloud Resource Manager switched on in the project |
+| reviewers (`viewers`) | optional list of Google accounts (`user:…`/`group:…`) with **read-only** access: objects in the bucket, data in `gold`, running queries; for instructors and peer teams ([way A](#0-three-ways-to-check-this-project)) |
 
+- **Adding a reviewer:** add `"user:name@example.com"` to `viewers` in `terraform.tfvars`,
+  then `terraform apply` (3 resources per reviewer). Removing them from the list and
+  applying again revokes the access.
 - **State:** local (`terraform.tfstate`, git-ignored). A remote backend would need a
   bucket before Terraform exists, and only one of us applies.
 - **Credentials:** the service-account key is created by hand (quick start, step 2),
