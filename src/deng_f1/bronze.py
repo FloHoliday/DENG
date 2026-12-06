@@ -140,14 +140,21 @@ def replace(df: DataFrame, path: str, predicate: str) -> None:
     )
 
 
-def read_typed(spark: SparkSession, paths: list[str], table: str) -> DataFrame:
-    """Read JSON files with the table's schema; an unknown field or a wrong type fails."""
+def read_typed(spark: SparkSession, paths: list[UPath], table: str) -> DataFrame:
+    """Read JSON files with the table's schema; an unknown field or a wrong type fails.
+
+    Python reads the files (local disk or GCS, like fetch writes them) and Spark parses
+    the text: each file is one JSON array, and every element becomes a row. Spark's own
+    gs:// reader fails on some small multi-line JSON files (GCS connector 3.x), so raw
+    JSON does not go through it; the Delta tables (Parquet) still do.
+    """
     schema = StructType.fromDDL(SCHEMAS[table])
-    reader = spark.read.option("multiLine", True)
-    unknown = set(reader.json(paths).columns) - set(schema.names)
+    texts = [p.read_text(encoding="utf-8") for p in paths]
+    rdd = spark.sparkContext.parallelize(texts, max(len(texts), 1))
+    unknown = set(spark.read.json(rdd).columns) - set(schema.names)
     if unknown:
         raise ValueError(f"{table}: unknown fields {sorted(unknown)}")
-    return reader.schema(schema).option("mode", "FAILFAST").json(paths)
+    return spark.read.schema(schema).option("mode", "FAILFAST").json(rdd)
 
 
 def session_checks(spark: SparkSession, counts: dict, expected: dict) -> list[Check]:
@@ -202,9 +209,9 @@ def load_session(spark: SparkSession, session_dir: UPath) -> int:
     frames, counts, expected = {}, {}, {}
     for table in SESSION_TABLES:
         if table == "car_data":
-            paths = [str(p) for p in sorted(session_dir.glob("car_data/*.json"))]
+            paths = sorted(session_dir.glob("car_data/*.json"))
         else:
-            paths = [str(session_dir / f"{table}.json")]
+            paths = [session_dir / f"{table}.json"]
         key = KEY_COLUMNS.get(table, "session_key")
         df = read_typed(spark, paths, table).withColumn(key, F.lit(session_key))
         frames[table] = df.withColumn("loaded_at", loaded_at).cache()
@@ -216,7 +223,7 @@ def load_session(spark: SparkSession, session_dir: UPath) -> int:
             if name.split("/")[0] == table
         )
     meeting = {
-        table: read_typed(spark, [str(meeting_dir / file)], table)
+        table: read_typed(spark, [meeting_dir / file], table)
         .withColumn("loaded_at", loaded_at)
         .cache()
         for table, file in (("meetings", "meeting.json"), ("sessions", "sessions.json"))

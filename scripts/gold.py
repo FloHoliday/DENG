@@ -1,4 +1,4 @@
-"""Step 5, gold: build the facts and the mart of every race whose silver data changed."""
+"""Step 6, gold: build the star schema and the mart (and publish it to BigQuery) of every race whose silver data changed."""
 
 import argparse
 import sys

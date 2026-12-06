@@ -7,10 +7,14 @@ services:
     image: deng-f1-code:local  # Kestra starts its task containers from this image
     build: .
     profiles: ["tools"]
+    # Google Cloud settings from .env (empty = local lake in the volume, no BigQuery).
     environment:
-      LAKE_URI: /app/data
+      LAKE_URI: ${LAKE_URI:-/app/data}
+      BQ_DATASET: ${BQ_DATASET:-}
+      GOOGLE_APPLICATION_CREDENTIALS: /secrets/gcp-key.json
     volumes:
       - raw_data:/app/data
+      - ${GCP_KEY_FILE:-/dev/null}:/secrets/gcp-key.json:ro
 
   # Kestra's own metadata (flows, executions, logs).
   kestra-postgres:
@@ -49,6 +53,10 @@ services:
       KESTRA_DB_PASSWORD: ${KESTRA_DB_PASSWORD:?Set KESTRA_DB_PASSWORD in .env}
       KESTRA_LOGIN_USER: ${KESTRA_USER:?Set KESTRA_USER in .env}
       KESTRA_LOGIN_PASSWORD: ${KESTRA_PASSWORD:?Set KESTRA_PASSWORD in .env}
+      # Passed on to the task containers by the flow ({{ envs.lake_uri }} etc.).
+      ENV_LAKE_URI: ${LAKE_URI:-/app/data}
+      ENV_BQ_DATASET: ${BQ_DATASET:-}
+      ENV_GCP_KEY_FILE: ${GCP_KEY_FILE:-/dev/null}
     healthcheck:
       test: ["CMD-SHELL", "curl -fs http://localhost:8081/health"]
       interval: 5s
@@ -60,7 +68,8 @@ services:
         condition: service_healthy
 
 volumes:
-  # The local lake: raw JSON (raw/) and the bronze, silver and gold Delta tables. A named
+  # The local lake for development (LAKE_URI empty): raw JSON (raw/) and the bronze,
+  # silver and gold Delta tables. In production the lake is the GCS bucket. A named
   # volume, not a host folder: Kestra's task containers mount it by this fixed name, which
   # works the same on macOS, Linux and Windows.
   # Created once by hand (`docker volume create deng_raw_data`), so `down -v` keeps it.

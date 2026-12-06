@@ -3,16 +3,18 @@
 DENG HS26 - Florian Item & Florian Leimer
 
 A batch pipeline that loads Formula 1 race data from the [OpenF1 API](https://openf1.org/docs/)
-into a Spark + Delta Lake medallion lakehouse (raw → bronze → silver → gold) and answers
+into a Spark + Delta Lake medallion lakehouse on Google Cloud Storage (raw → bronze →
+silver → gold), publishes gold to BigQuery, and answers
 one question for a race strategist: **how do tyre and pit strategy and on-track position
 changes decide race outcomes?** Every driver's result is split into the positions won or
 lost at the start, on track, in the pits and otherwise. Kestra runs it every Monday after
 a race weekend.
 
-> **Status (v1.0 in progress):** the lake runs locally in the Docker volume
-> `deng_raw_data` (`LAKE_URI=/app/data`). Moving it to Google Cloud Storage, and gold to
-> BigQuery, waits for the course's GCP access; the Terraform for it is in
-> [`terraform/`](terraform). v0.2 (PostgreSQL) is tag `v0.2.0`.
+> **Where things run:** all data lives in Google Cloud: the lake (raw JSON and the
+> bronze, silver and gold Delta tables) in a GCS bucket, gold also in BigQuery, both
+> created by [Terraform](terraform). Kestra and Spark run in Docker on your laptop and
+> read and write only GCP. Without GCP settings the same pipeline runs fully locally
+> (lake in a Docker volume, no BigQuery), for development. v0.2 (PostgreSQL) is tag `v0.2.0`.
 
 **Contents**
 
@@ -25,7 +27,7 @@ a race weekend.
 7. [Data models (transformation)](#7-data-models-transformation)
 8. [Orchestration, reruns and backfills](#8-orchestration-reruns-and-backfills)
 9. [Architecture v1.0](#9-architecture-v10)
-10. [Evolution: what v1.0 fixes in v0.2](#10-evolution-what-v10-fixes-in-v02)
+10. [Evolution from v0.1 to v1.0](#10-evolution-from-v01-to-v10)
 11. [Cloud setup (Terraform)](#11-cloud-setup-terraform)
 12. [Repository structure](#12-repository-structure)
 13. [Limitations](#13-limitations)
@@ -34,13 +36,15 @@ a race weekend.
 
 ## 1. Quick start: run it on your laptop
 
-You only need **Docker Desktop** (or Docker Engine with Compose v2) and **git**. No
-Python or anything else on your laptop: every step runs in a container.
+You need **Docker Desktop** (or Docker Engine with Compose v2), **git**, and for the
+cloud part the **Google Cloud CLI** (`gcloud`), **Terraform** and a **GCP project with
+billing** in which you may create a bucket, a BigQuery dataset and a service account.
+No Python on your laptop: every pipeline step runs in a container.
 
 | Before you start      |                                                                                                                                        |
 |-----------------------|----------------------------------------------------------------------------------------------------------------------------------------|
-| Free disk space       | **at least 15 GB** for the full history (2023 until today): about 11.5 GB raw JSON + 0.8 GB Delta tables                                  |
-| Memory                | Docker Desktop with **at least 8 GB** (each task runs Spark with a 6 GB driver)                                                         |
+| Cloud storage         | the full history (2023 until today) is about 11.5 GB raw JSON + 0.8 GB Delta tables in the bucket: well under 1 USD per month             |
+| Memory                | Docker Desktop with **at least 8 GB** (each task runs Spark with a 4 GB driver); stop other Docker stacks while it runs                  |
 | Time of the first run | **about 8 hours** (about 5 min per race weekend, 92 race weekends as of October 2026). Later runs only add the new race (5 min). |
 | Free port             | `8080` (Kestra), see [Troubleshooting](#3-troubleshooting)                                                                               |
 | Docker Desktop        | **started and running** for the whole time, keep the laptop awake during the first run                                                  |
@@ -55,7 +59,31 @@ git clone https://github.com/FloHoliday/DENG.git
 cd DENG
 ```
 
-### Step 2: create your `.env`
+### Step 2: create the cloud resources (Terraform)
+
+Log in once (a browser opens) and let Terraform create the bucket, the BigQuery dataset
+`gold` and the service account the pipeline runs as (details in
+[Cloud setup](#11-cloud-setup-terraform)):
+
+```sh
+gcloud auth application-default login
+cd terraform
+cp terraform.tfvars.example terraform.tfvars   # set project_id and a globally unique bucket_name
+terraform init
+terraform apply                                # review the plan (9 to add), type yes
+```
+
+Then create the service account's key **outside the repository** (it never gets committed):
+
+```sh
+mkdir -p ~/.config/deng-f1
+gcloud iam service-accounts keys create ~/.config/deng-f1/f1-pipeline-key.json \
+  --iam-account "$(terraform output -raw service_account)"
+terraform output                               # lake_uri and gold_dataset, for step 3
+cd ..
+```
+
+### Step 3: create your `.env`
 
 ```sh
 cp .env.example .env
@@ -63,12 +91,20 @@ cp .env.example .env
 
 (Windows PowerShell: `Copy-Item .env.example .env`)
 
-`.env` works as it is: nothing has to be changed. The passwords in `.env.example` work as they are. Change them if you
-like (the Kestra
-password needs 8+ characters with an upper-case letter, a lower-case letter and a digit).
-Never commit `.env`, git ignores it.
+Fill in the three Google Cloud lines at the end, from step 2:
 
-### Step 3: check the configuration
+```sh
+LAKE_URI=gs://<your bucket>                  # terraform output lake_uri
+BQ_DATASET=<your project>.gold               # terraform output gold_dataset
+GCP_KEY_FILE=/Users/<you>/.config/deng-f1/f1-pipeline-key.json   # absolute path
+```
+
+The Kestra passwords in `.env.example` work as they are. Change them if you like (the
+Kestra password needs 8+ characters with an upper-case letter, a lower-case letter and a
+digit). Never commit `.env`, git ignores it. Leaving the three Google Cloud lines empty
+runs everything locally instead (lake in the Docker volume, no BigQuery).
+
+### Step 4: check the configuration
 
 ```sh
 docker compose config --quiet
@@ -77,7 +113,7 @@ docker compose config --quiet
 **Expected:** no output. An error like `required variable KESTRA_PASSWORD is missing a
 value` names the line in `.env` to fix.
 
-### Step 4: build the pipeline image and start the services
+### Step 5: build the pipeline image and start the services
 
 ```sh
 docker compose build code
@@ -86,11 +122,11 @@ docker compose up -d --wait
 ```
 
 The first command builds `deng-f1-code:local`, the image that contains the pipeline
-scripts, Java and Spark with the Delta Lake jars (Kestra starts every task from it; the
-build ends with a Spark smoke test). The second creates the volume for the lake: the
-downloaded raw JSON and the Delta tables (safe to repeat: an existing volume is kept as
-it is). The third starts Kestra and Kestra's own database. Kestra loads the flow from
-`orchestration/flows/` by itself. It takes 1-2 minutes.
+scripts, Java and Spark with the Delta Lake jars and the Google Cloud Storage connector
+(Kestra starts every task from it; the build ends with a Spark smoke test). The second
+creates the volume for the local development lake (safe to repeat; with GCP settings it
+stays empty). The third starts Kestra and Kestra's own database. Kestra loads the flow
+from `orchestration/flows/` by itself. It takes 1-2 minutes.
 
 **Expected:** the last lines all say `Healthy`, e.g.
 
@@ -98,7 +134,7 @@ it is). The third starts Kestra and Kestra's own database. Kestra loads the flow
  ✔ Container deng-kestra-1          Healthy
 ```
 
-### Step 5: run the pipeline in Kestra
+### Step 6: run the pipeline in Kestra
 
 1. Open **http://localhost:8080** and log in with `KESTRA_USER` / `KESTRA_PASSWORD` from
    your `.env` (default: `student@example.com` / `Change-me-Kestra1`).
@@ -134,7 +170,7 @@ race weekend of the past week, as long as Docker is running.
 docker compose stop        # stop everything, keep all data
 docker compose up -d --wait  # start again
 docker compose down -v     # delete Kestra's executions and logs, the lake stays
-docker volume rm deng_raw_data  # also delete the lake: raw files and Delta tables
+docker volume rm deng_raw_data  # delete the local development lake (not the bucket)
 ```
 
 ---
@@ -168,11 +204,10 @@ the command exits with an error if one fails.
 
 ### 2.3 Query the data
 
-For now the gold tables are Delta tables in the lake (`gold/`). Once gold moves to
-BigQuery (see the status note at the top), they are in the dataset `gold` of the GCP
-project (`terraform output gold_dataset`). Open the
-[BigQuery console](https://console.cloud.google.com/bigquery), select the project and run
-the queries below in a new SQL tab.
+The gold tables are in the BigQuery dataset `gold` of your GCP project (`terraform
+output gold_dataset`). Open the [BigQuery console](https://console.cloud.google.com/bigquery),
+select the project and run the queries below in a new SQL tab. All tables are partitioned
+by `race_date` (see [Partitioning and clustering](#74-partitioning-and-clustering-bigquery)).
 
 **Reference race: 2026 Singapore Grand Prix** (`session_key = 11388`). These numbers are
 the same on every machine:
@@ -231,15 +266,17 @@ With the full history loaded, the same query also returns 2023 (20, 29, 35, 39),
 
 ### 2.4 Look at the raw files
 
-The raw JSON is stored in the Docker volume `deng_raw_data`, not in the repo folder (a
-volume works the same on macOS, Linux and Windows). List or copy it with:
+The raw JSON is in the bucket, below `raw/<year>/<meeting>/<session>/`, unchanged as
+OpenF1 sent it (the bronze, silver and gold Delta tables sit next to it):
 
 ```sh
-# list the files of 2026
-docker compose run --rm --entrypoint ls code -R data/raw/2026
-# copy everything into the folder raw-copy/ (rarely needed)
-docker run --rm -v deng_raw_data:/from -v "$PWD/raw-copy:/to" deng-f1-code:local -c "import shutil; shutil.copytree('/from', '/to', dirs_exist_ok=True)"
+gcloud storage ls gs://<your bucket>/raw/2026/
+gcloud storage du -s gs://<your bucket>/raw
 ```
+
+In the [Cloud Storage console](https://console.cloud.google.com/storage/browser) you can
+also open a file. (Local mode: the files are in the Docker volume `deng_raw_data`, e.g.
+`docker compose run --rm --entrypoint ls code -R data/raw/2026`.)
 
 ---
 
@@ -247,19 +284,21 @@ docker run --rm -v deng_raw_data:/from -v "$PWD/raw-copy:/to" deng-f1-code:local
 
 | Problem                                                                        | Cause and fix                                                                                                                                                                                                                                 |
 |--------------------------------------------------------------------------------|-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
-| `required variable KESTRA_PASSWORD is missing a value` (or another variable)   | `.env` is missing or incomplete. Run step 2 again and compare with `.env.example`.                                                                                                                                                            |
+| `required variable KESTRA_PASSWORD is missing a value` (or another variable)   | `.env` is missing or incomplete. Run step 3 again and compare with `.env.example`.                                                                                                                                                            |
 | `Bind for 127.0.0.1:8080 failed: port is already allocated`                    | Another program or Docker stack uses the port, e.g. the course's Week 5 Kestra. Stop it (`docker ps` shows which container, then `docker stop <name>`), or set `KESTRA_PORT=8081` in `.env` and open that port instead.                       |
-| A Spark task fails with `Java heap space` or exit code 137                     | Docker Desktop has too little memory. Give it at least 8 GB under *Settings → Resources*, then Restart the execution.                                                                                                                         |
+| A Spark task fails with `Java heap space`, exit code 137, or every race after one fails with `Connection refused` | Docker Desktop ran out of memory and the kernel killed Spark's Java process. Give Docker at least 8 GB (12 GB if possible) under *Settings → Resources*, stop other Docker stacks, then Restart the execution. Kestra loads one race per task, which fits in 8 GB; running `bronze.py`/`silver.py`/`gold.py` **without** `--meeting-key` over many races in one process needs more, so catch up with a Kestra backfill (or one `--meeting-key` at a time) instead. |
 | `silver` or `gold` fails with `N races failed`                                 | A race failed its build or its checks (the `FAIL` line names the check); it published nothing, all other races were built. Fix the cause, then Restart: failed races are retried.                                                            |
 | `Cannot connect to the Docker daemon` / `docker: command not found`            | Docker Desktop is not running. Start it and wait until it says *running*.                                                                                                                                                                     |
 | http://localhost:8080 does not load                                            | Kestra needs about 30 s after starting. Check `docker compose ps`: `deng-kestra-1` must be `healthy`. If the containers are gone (Docker restarted), run `docker compose up -d --wait`.                                                       |
 | Kestra login fails                                                             | Use exactly `KESTRA_USER` / `KESTRA_PASSWORD` from your `.env`. If you changed them after the first start, run `docker compose up -d --wait` again.                                                                                           |
 | Flow `f1_race_weekend` is not listed in Kestra                                 | Kestra syncs it from `orchestration/flows/` on start-up. Run `docker compose restart kestra`, wait until healthy, reload the page. The file name must start with `main_` (Kestra takes the tenant from it).                                   |
-| A task fails with `No such image: deng-f1-code:local`                          | Step 4 was skipped: run `docker compose build code`.                                                                                                                                                                                          |
+| A task fails with `No such image: deng-f1-code:local`                          | Step 5 was skipped: run `docker compose build code`.                                                                                                                                                                                          |
 | `check_source` fails with `OpenF1 access denied: Live F1 session in progress`  | OpenF1 blocks everything while an F1 session is live. Kestra retries for about 2 h 45 min (15, 30, 60, 60 min). Otherwise restart the execution manually after the session has ended.                                                         |
 | `fetch` fails with `N sessions failed, re-run to resume`                       | The API was overloaded or offline. Kestra already tried 4 times. Restart the execution later, finished sessions are skipped.                                                                                                                  |
 | `silver` or `gold` fails with `the race of meeting KEY is not built`           | `fetch` or `bronze` wrote nothing for that race, or it failed in an earlier stage (the log says which). Please open an issue with the log.                                                                                                     |
-| `no space left on device`                                                      | The full history needs about 15 GB. Free disk space (or increase Docker Desktop's disk limit under *Settings → Resources*), then Restart the execution.                                                                                       |
+| `no space left on device`                                                      | Only in local mode: the full history needs about 15 GB. Free disk space (or increase Docker Desktop's disk limit under *Settings → Resources*), then Restart the execution.                                                                  |
+| A task fails with `403 Forbidden` / `does not have storage.objects.create access` | The key in `GCP_KEY_FILE` is not the service account Terraform created, or `LAKE_URI` / `BQ_DATASET` point to another project. Compare `.env` with `terraform output`. |
+| A task fails with `File not found` for `/secrets/gcp-key.json`, or Google says `could not find default credentials` | `GCP_KEY_FILE` in `.env` is empty or not an absolute path to the key. Fix it, then `docker compose up -d --wait` so Kestra picks it up. |
 
 ---
 
@@ -317,9 +356,11 @@ stint, stop or race) also serve a possible ML use case.
 ## 6. Pipeline steps
 
 One flow, six tasks. Each task runs one script from [`scripts/`](scripts) in its own
-container from the project image. The logic lives in the package [`src/deng_f1/`](src/deng_f1). `LAKE_URI` (default
-`data`, in Kestra `/app/data`) is the root of the lake: `raw/`, `bronze/`, `silver/`,
-`gold/`.
+container from the project image. The logic lives in the package [`src/deng_f1/`](src/deng_f1). `LAKE_URI` is the
+root of the lake: `raw/`, `bronze/`, `silver/`, `gold/`. In production it is the GCS bucket
+(`gs://…`), so `fetch` writes the API responses straight into the bucket, with no local
+copy in between. `BQ_DATASET` makes `gold` also publish every race to BigQuery. Both come
+from `.env`; empty means the local development lake (`/app/data`) and no BigQuery.
 
 | # | Task           | Script                                            | What it does                                                                                                                  | Fails when                                         | Retry |
 |---|----------------|---------------------------------------------------|-------------------------------------------------------------------------------------------------------------------------------|----------------------------------------------------|-------|
@@ -410,8 +451,8 @@ so that Kestra and `docker compose run` use the new version.
 
 ELT into the lakehouse: the data is loaded into the lake as received first, then typed,
 cleaned and modelled there with Spark SQL, one race at a time. The lakehouse is the
-target system, so the transformation happens inside it. BigQuery will only serve gold:
-Spark builds the finished tables and publishes them there. BigQuery itself does no
+target system, so the transformation happens inside it. BigQuery serves gold: Spark
+builds the finished tables and publishes them there. BigQuery itself does no
 transformation, so from BigQuery's side that last step is ETL.
 
 ```text
@@ -423,7 +464,7 @@ raw (JSON files)  →  bronze (typed)  →  silver (cleaned)  →  gold (star sc
 | `raw`    | JSON files + `_SUCCESS`        | the API responses, unchanged                                                                  |
 | `bronze` | Delta tables, one per endpoint | one typed column per API field, schema enforced on write                                      |
 | `silver` | Delta tables, one per endpoint | renaming, typing and cleaning only, no joins ([`sql/silver/`](sql/silver))                    |
-| `gold`   | Delta tables                   | star schema (2 dimensions, 9 facts) and the mart ([`sql/gold/`](sql/gold)); moves to BigQuery once GCP is available |
+| `gold`   | Delta tables, and BigQuery     | star schema (2 dimensions, 9 facts) and the mart ([`sql/gold/`](sql/gold)), published to the BigQuery dataset `gold` per race |
 
 Delta Lake adds ACID commits, schema enforcement and time travel on top of Parquet:
 `replaceWhere` swaps one race's rows in one commit, and `DESCRIBE HISTORY` shows every
@@ -473,9 +514,9 @@ Every fact with a driver joins `dim_driver` on (`session_key`, driver column);
   is why no slowly changing dimension (SCD type 2 history rows) is needed.
 - **No date dimension:** the race is the time axis; `dim_race` carries the date and
   season. **No compound dimension:** five values, a plain column in the facts is enough.
-- **`race_date` stays in every fact** (a small, deliberate denormalisation): it is the
-  partition column when gold is published to BigQuery, and BigQuery can only partition a
-  table by one of its own columns.
+- **`race_date` is in every gold table**, dimensions included (in the facts a small,
+  deliberate denormalisation): it is the BigQuery partition column (7.4), and BigQuery
+  can only partition a table by one of its own columns.
 - **Checks** (gold step): dimension keys are unique, and every fact row finds its race
   and its driver(s), so a missing dimension row blocks the race instead of silently
   dropping facts from joins or showing them without a name.
@@ -572,6 +613,33 @@ WHERE circuit_short_name = 'Singapore'
 ORDER BY finish_position NULLS LAST LIMIT 8
 ```
 
+### 7.4 Partitioning and clustering (BigQuery)
+
+`gold` publishes each race to BigQuery ([`src/deng_f1/bigquery.py`](src/deng_f1/bigquery.py)):
+it writes the race's rows of a table as Parquet to the bucket and loads them with one load
+job into that table's **day partition of the race** (`table$YYYYMMDD`, `WRITE_TRUNCATE`).
+
+| Decision | Choice | Why |
+|---|---|---|
+| Partitioning | every table by `race_date` (DAY) | one race = one partition, so a rerun replaces exactly that race in one atomic, free load job (no `DELETE`/`MERGE`, no duplicates); the strategist's filters by season or date range only scan those races |
+| Clustering | none | measured in BigQuery with 34 races loaded: the largest table, `fct_lap`, is 5.2 MB (38,619 rows), about 150 KB per race and partition, so even the full history (92 races) stays around 14 MB. Google's guideline (course week 12) is that clustering pays off above 64 MB per table or partition, so it would add nothing |
+
+The partitions are far below Google's partitioning guideline of about 10 GB per
+partition. We still partition because the per-race partition is what makes the load
+idempotent, and with about 24 races a year the number of partitions stays tiny (the
+limit is 10,000 per table). If the data grew (e.g. raw telemetry in gold), the first
+step would be clustering the large tables by `session_key, driver_number`, the columns
+every join and filter uses.
+
+Check the partitions and sizes yourself:
+
+```sql
+SELECT table_name, partition_id, total_rows, ROUND(total_logical_bytes / 1024) AS kb
+FROM gold.INFORMATION_SCHEMA.PARTITIONS
+WHERE table_name = 'fct_lap'
+ORDER BY partition_id DESC
+```
+
 ## 8. Orchestration, reruns and backfills
 
 Kestra ([`orchestration/flows/main_f1_race_weekend.yaml`](orchestration/flows/main_f1_race_weekend.yaml))
@@ -582,7 +650,7 @@ so every way of running the flow again is safe:
 |-----------------------------------|---------------------------------------------------------------------------------------------------------------------|----------------------------------------------------------------------------|
 | Weekly run                        | nothing: schedule `0 6 * * 1` (Monday 06:00, Europe/Zurich), loads the race of the 7 days before the scheduled date | the weekend's race is finished, and no session is live on Monday morning   |
 | A task failed                     | open the execution → **Restart** (continues at the failed task)                                                     | finished sessions and races are skipped, each race is replaced in one commit per table |
-| Missed Mondays (Docker was off)   | **Triggers** tab → `monday_after_race_weekend` → **Backfill executions** with a date range                          | each backfill run uses its own scheduled date, not today                   |
+| Missed Mondays (Docker was off)   | nothing: when Kestra starts again it runs the missed Mondays by itself, one after the other. For older gaps: **Triggers** tab → `monday_after_race_weekend` → **Backfill executions** with a date range | each run uses its own scheduled date, not today                            |
 | Full history or a specific period | **Backfill executions** from e.g. `2023-01-01`. One race: **Execute** with `date` = the Monday after it             | one race per execution, already loaded races are skipped                   |
 | Two runs at once                  | they queue (`concurrency: limit 1`)                                                                                 | they never write the same files or rows at the same time                   |
 
@@ -601,6 +669,10 @@ Changes since v0.2:
   SQL in PostgreSQL; the models are the same SQL, ported to Spark SQL.
 - Every stage works per race and only on new or changed races, and checks a race before
   publishing it.
+- All data is in Google Cloud: the lake in a GCS bucket, gold also in BigQuery
+  (partitioned by `race_date`), created by Terraform. Kestra and Spark run in Docker on
+  the laptop and only read and write GCP, with a service account that may only use that
+  bucket and dataset.
 
 ```mermaid
 flowchart LR
@@ -613,19 +685,23 @@ flowchart LR
         fetch["3 fetch"]
         bronze["4 bronze<br/>typed, checked"]
         silver["5 silver<br/>cleaned, checked"]
-        gold["6 gold<br/>facts + mart, checked"]
+        gold["6 gold<br/>star schema + mart, checked"]
         check --> find --> fetch --> bronze --> silver --> gold
     end
 
-    subgraph lake["Lake: LAKE_URI (volume deng_raw_data, later gs://bucket)"]
-        raw[("raw/<br/>JSON + _SUCCESS")]
-        b[("bronze/<br/>Delta")]
-        s[("silver/<br/>Delta")]
-        g[("gold/<br/>Delta, later BigQuery")]
+    subgraph gcp["Google Cloud (Terraform), europe-west6"]
+        subgraph lake["Lake: GCS bucket (LAKE_URI)"]
+            raw[("raw/<br/>JSON + _SUCCESS")]
+            b[("bronze/<br/>Delta")]
+            s[("silver/<br/>Delta")]
+            g[("gold/<br/>Delta")]
+        end
+        bq[("BigQuery dataset gold<br/>partitioned by race_date")]
     end
-    user["Strategist<br/>BigQuery console (after the GCP move)"]
+    user["Strategist<br/>BigQuery console"]
     source --> check & find & fetch
-    fetch --> raw --> bronze --> b --> silver --> s --> gold --> g --> user
+    fetch --> raw --> bronze --> b --> silver --> s --> gold --> g
+    gold --> bq --> user
 ```
 
 **Runtime (Docker Compose, project `deng`):**
@@ -634,7 +710,7 @@ flowchart LR
 |-------------------|-----------------------------------------------------------------------------------------------------------------|
 | `kestra`          | orchestrator UI and scheduler, http://localhost:8080. Starts each task as a container through the Docker socket |
 | `kestra-postgres` | Kestra's own metadata (flows, executions, logs)                                                                 |
-| `code`            | the pipeline image `deng-f1-code:local` (Python, Java 21, Spark, Delta), for Kestra's tasks and `docker compose run` |
+| `code`            | the pipeline image `deng-f1-code:local` (Python, Java 21, Spark, Delta, GCS connector), for Kestra's tasks and `docker compose run` |
 
 `kestra-postgres` and `kestra` restart automatically with Docker (`restart: unless-stopped`), so the Monday
 schedule survives a Docker restart.
@@ -643,7 +719,23 @@ Security note: Kestra has access to the Docker socket so it can start task conta
 That is fine for a local single-user setup, but anyone who can edit flows can control
 Docker. All ports are bound to `127.0.0.1`.
 
-## 10. Evolution: what v1.0 fixes in v0.2
+## 10. Evolution from v0.1 to v1.0
+
+| Version | When | Orchestration | Storage and transformation | Cloud |
+|---|---|---|---|---|
+| **v0.1** (tag `v0.1.0`, pitch) | week 3, plan | an asset-based orchestrator, one partition per race weekend | PostgreSQL staging (loaded with dlt), dbt models; dimensions `dim_driver`, `dim_team`, `dim_session`, `dim_circuit` planned | "BigQuery for the final" |
+| **v0.2** (tag `v0.2.0`, midterm) | week 7 | **Kestra**, 6 tasks, weekly schedule, retries, backfill | raw JSON files + PostgreSQL schemas `raw → staging → core → marts`, plain SQL (no dbt, no dlt: fewer tools for the same logic) | Terraform not yet |
+| **v1.0, local** (PR #21) | after the midterm | unchanged | medallion lakehouse: raw JSON → bronze → silver → gold Delta tables, Spark SQL; fixes W1, W2, W4 below; PostgreSQL removed | written, not applied |
+| **v1.0, star schema** (PR #26) | week 12 | unchanged | gold as a star schema: `dim_race`, `dim_driver` (per race), 9 facts with keys + measures, wide mart | unchanged |
+| **v1.0, final** (this version) | week 13 | unchanged; tasks get the GCP settings and key from `.env` | the same lake on **GCS**, `fetch` writes straight into the bucket; gold also **published to BigQuery**, partitioned by `race_date` | **Terraform applied**: bucket, dataset, least-privilege service account |
+
+What changed against the v0.1 plan, and why: Kestra instead of an asset-based
+orchestrator (the course tool, schedule, retries and backfill in one place); plain SQL
+instead of dbt (the same SQL, fewer tools to run and explain); a Delta lakehouse instead
+of PostgreSQL (the final needs a cloud lake, and per-race ACID commits fix W2 and W4);
+two dimensions instead of four (team and circuit are attributes of a driver in a race
+and of a race; a team changes during a season, so a per-race driver dimension keeps the
+right team without history rows); Spark runs on the laptop, the data only in GCP.
 
 Problems we found in v0.2 (and verified) and how v1.0 fixes them:
 
@@ -655,29 +747,32 @@ Problems we found in v0.2 (and verified) and how v1.0 fixes them:
 
 ## 11. Cloud setup (Terraform)
 
-[`terraform/`](terraform) describes the GCP resources: the lake bucket (object versioning
-as a safety net for raw files, old versions deleted after 90 days), the BigQuery dataset
-`gold`, and a service account with access to only that bucket and dataset (plus running
-BigQuery jobs). Bucket and dataset are in `europe-west6` (Zurich). It is checked
-(`terraform validate`) but not yet applied, because GCP access is still pending.
+[`terraform/`](terraform) creates the GCP resources (step 2 of the quick start runs it):
 
-```sh
-cd terraform
-cp terraform.tfvars.example terraform.tfvars   # fill in project_id and bucket_name
-terraform init && terraform apply
-```
+| Resource | Details |
+|---|---|
+| bucket (the lake) | `europe-west6` (Zurich), not public, object versioning as a safety net for raw files (old versions deleted after 90 days) |
+| BigQuery dataset `gold` | `europe-west6`, holds the gold tables the pipeline publishes |
+| service account `f1-pipeline` | may read and write objects in that bucket only, write tables in `gold` only, and run BigQuery jobs (loads): least privilege |
+| APIs | Storage, BigQuery and IAM switched on in the project |
 
 - **State:** local (`terraform.tfstate`, git-ignored). A remote backend would need a
   bucket before Terraform exists, and only one of us applies.
-- **Credentials:** the service-account key is created by hand
-  (`gcloud iam service-accounts keys create f1-pipeline-key.json --iam-account <service_account output>`),
-  never by Terraform, so it is not in the state. It stays outside the repo (`*-key.json`
-  is git-ignored) and is mounted into the task containers. Application Default
-  Credentials (`gcloud auth application-default login`) work as well.
-- **Moving the lake:** copy `raw/` from the volume to the bucket once (no API requests),
-  then set `LAKE_URI` to the `lake_uri` output. The GCS and BigQuery connectors are added
-  to the image in that step.
-
+- **Credentials:** the service-account key is created by hand (quick start, step 2),
+  never by Terraform, so it is not in the state. It stays outside the repo, its path is
+  `GCP_KEY_FILE` in `.env`, and Docker mounts it read-only into every task container as
+  `/secrets/gcp-key.json` (`GOOGLE_APPLICATION_CREDENTIALS`). Spark, the GCS client and
+  BigQuery all authenticate with it.
+- **How the code reaches GCP:** Spark reads and writes the Delta tables through Google's
+  GCS connector (in the image, pinned by checksum); Delta uses its GCS log store so a
+  commit appears atomically. `fetch` and `bronze` read and write the raw JSON with
+  `gcsfs`, `gold` loads BigQuery with the Google BigQuery client.
+- **Cost:** storage for the full history is about 12 GB (well under 1 USD per month);
+  load jobs are free; reading data back from the bucket to the laptop is network egress
+  (about 0.12 USD per GB, so a full rebuild of all races costs about 1-2 USD); queries on
+  the small gold tables stay in BigQuery's free tier.
+- **Moving an existing local lake:** upload `raw/` from the volume to the bucket once
+  (no API requests), then run bronze, silver and gold without `--meeting-key`.
 ## 12. Repository structure
 
 ```text
@@ -690,7 +785,7 @@ terraform init && terraform apply
 │   ├── application.yaml      Kestra server configuration (mounted into the kestra container)
 │   └── flows/                Kestra flow main_f1_race_weekend.yaml
 ├── scripts/                  one entry point per pipeline step, plus smoke_spark.py
-├── src/deng_f1/              fetch.py, bronze.py, silver.py, gold.py,
+├── src/deng_f1/              fetch.py, bronze.py, silver.py, gold.py, bigquery.py (publish gold),
 │                             stage.py (per-race build), checks.py, spark.py (session, LAKE_URI)
 ├── sql/
 │   ├── silver/               one SELECT per silver table
@@ -698,8 +793,8 @@ terraform init && terraform apply
 └── terraform/                GCP bucket, BigQuery dataset, service account
 ```
 
-The lake is not in the repo folder: it lives in the Docker volume `deng_raw_data`
-(see 2.4).
+The lake is not in the repo folder: it lives in the GCS bucket (see 2.4), or in local
+mode in the Docker volume `deng_raw_data`.
 
 ## 13. Limitations
 
@@ -726,6 +821,13 @@ The lake is not in the repo folder: it lives in the Docker volume `deng_raw_data
 - Spark is heavy for this data size (a race is about 1M rows): each task starts a JVM,
   so one race takes about 3.5 minutes instead of v0.2's 3 (fetch about 1 min, each Spark
   stage 30-60 s). It runs locally in one process (`local[*]`), not on a cluster.
+- Kestra and Spark run on the laptop, not in the cloud: the Monday run needs the laptop
+  and Docker to be on (a missed Monday is caught up with a backfill). The data itself is
+  only in GCP. Running the same image on a cloud VM or Dataproc would remove this.
+- Google's GCS connector 3.x fails on some small multi-line JSON files, so bronze reads
+  the raw JSON with Python (`gcsfs`) and lets Spark parse the text; and its vectored
+  Parquet reads clash with Spark's Hadoop version, so they are switched off. Both cost
+  nothing at this data size.
 - A fetched session is never fetched again, so a later OpenF1 correction (seen in 2026
   Bahrain: `stints` tyre ages, `pit` `stop_duration`) does not reach the mart. To pick it
   up, delete that session's folder in `raw/` and rerun the race: the new `_SUCCESS`
@@ -733,5 +835,7 @@ The lake is not in the repo folder: it lives in the Docker volume `deng_raw_data
 - A race's tables are replaced one Delta commit per table, not in one transaction across
   tables. The bookmark is written last, so a race that fails half-way is rebuilt.
 - The star schema uses natural keys and a per-race driver dimension (no person-level
-  driver key): following one driver across seasons goes through `name_acronym`. The
-  BigQuery partitioning (by `race_date`) and clustering follow with the GCP move.
+  driver key): following one driver across seasons goes through `name_acronym`.
+- A race is published to BigQuery one table at a time (one load job each). If gold fails
+  half-way through publishing, BigQuery briefly holds a mix of the old and new version of
+  that race; the race gets no bookmark, so the next run publishes it again completely.

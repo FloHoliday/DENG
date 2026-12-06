@@ -44,8 +44,12 @@ def replace(df: DataFrame, table_path: str, predicate: str) -> None:
     )
 
 
+# Called after a race's table is written to the lake, e.g. to copy it to BigQuery (gold).
+Publisher = Callable[[DataFrame, str, int], None]
+
+
 def publish(df: DataFrame, stage: str, table: str, session_key: int) -> None:
-    """Write one race of one table. shortcut: gold goes to local Delta too, switch it to BigQuery (O6) once GCP is available."""
+    """Write one race of one table to the lake (Delta)."""
     replace(df, path(stage, table), f"session_key = {session_key}")
 
 
@@ -90,6 +94,7 @@ def build_race(
     session_key: int,
     view_prefix: str,
     checks: Callable[[SparkSession], list[Check]],
+    publisher: Publisher | None = None,
 ) -> None:
     """Run the stage's SQL for one race (inputs already registered as temp views)."""
     frames = {}
@@ -105,6 +110,8 @@ def build_race(
             raise ValueError("checks failed, nothing published for this race")
         for table, df in frames.items():
             publish(df, stage, table, session_key)
+            if publisher:
+                publisher(df, table, session_key)
     finally:
         for df in frames.values():
             df.unpersist()
@@ -119,6 +126,7 @@ def run(
     checks: Callable[[SparkSession], list[Check]],
     full_refresh: bool = False,
     meeting_key: int | None = None,
+    publisher: Publisher | None = None,
 ) -> int:
     """Build every race that is newer in `upstream`; returns the number of races that failed.
 
@@ -141,7 +149,7 @@ def run(
     for race in races:
         try:
             register_inputs(spark, race.session_key)
-            build_race(spark, stage, race.session_key, view_prefix, checks)
+            build_race(spark, stage, race.session_key, view_prefix, checks, publisher)
         except Exception as exc:  # noqa: BLE001 - report the race, build the others
             # Java errors start with "An error occurred while calling ...": keep the cause too.
             error = " ".join(str(exc).split())[:1000]

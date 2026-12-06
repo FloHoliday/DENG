@@ -1,4 +1,4 @@
-"""Step 4, silver: clean and conform the bronze data of every new or reloaded race."""
+"""Step 5, silver: clean and conform the bronze data of every new or reloaded race."""
 
 import argparse
 import sys

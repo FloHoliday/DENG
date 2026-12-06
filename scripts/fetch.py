@@ -1,4 +1,4 @@
-"""Step 2, fetch: download the raw OpenF1 data of one race weekend into JSON files (data/raw)."""
+"""Step 3, fetch: download the raw OpenF1 data of one race weekend as JSON files into <LAKE_URI>/raw."""
 
 import argparse
 import sys
@@ -9,6 +9,7 @@ sys.path.insert(0, str(Path(__file__).parents[1] / "src"))
 from upath import UPath
 
 from deng_f1 import fetch
+from deng_f1.spark import lake
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
@@ -21,8 +22,8 @@ if __name__ == "__main__":
     parser.add_argument(
         "--raw-dir",
         type=UPath,
-        default=UPath("data/raw"),
-        help="local path or gs://bucket/path, default: data/raw",
+        default=lake("raw"),
+        help="local path or gs://bucket/path, default: <LAKE_URI>/raw (written straight to GCS when LAKE_URI is gs://)",
     )
     args = parser.parse_args()
 
