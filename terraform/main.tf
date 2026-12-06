@@ -100,3 +100,14 @@ resource "google_project_iam_member" "viewers_jobs" {
   role     = "roles/bigquery.jobUser"
   member   = each.value
 }
+
+# Optional: gold readable by anyone signed in with a Google account, like Google's public
+# datasets. The source (OpenF1) is public and gold holds no personal data beyond public
+# driver names; it is read-only, and readers' queries run (and are billed) in their own
+# project, e.g. the free BigQuery sandbox. The bucket stays private.
+resource "google_bigquery_dataset_iam_member" "public_gold" {
+  count      = var.public_gold ? 1 : 0
+  dataset_id = google_bigquery_dataset.gold.dataset_id
+  role       = "roles/bigquery.dataViewer"
+  member     = "allAuthenticatedUsers"
+}

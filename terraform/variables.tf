@@ -24,3 +24,9 @@ variable "viewers" {
     error_message = "Each viewer must look like user:name@example.com or group:name@example.com."
   }
 }
+
+variable "public_gold" {
+  description = "Make the gold dataset readable by any signed-in Google account (reviewers without a listed email)"
+  type        = bool
+  default     = false
+}
