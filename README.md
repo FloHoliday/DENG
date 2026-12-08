@@ -13,8 +13,7 @@ a race weekend.
 > **Where things run:** all data lives in Google Cloud: the lake (raw JSON and the
 > bronze, silver and gold Delta tables) in a GCS bucket, gold also in BigQuery, both
 > created by [Terraform](terraform). Kestra and Spark run in Docker on your laptop and
-> read and write only GCP. Without GCP settings the same pipeline runs fully locally
-> (lake in a Docker volume, no BigQuery), for development. v0.2 (PostgreSQL) is tag `v0.2.0`.
+> read and write only GCP. v0.2 (PostgreSQL) is tag `v0.2.0`.
 
 **Contents**
 
@@ -85,6 +84,15 @@ terraform output                               # lake_uri and gold_dataset, for 
 cd ..
 ```
 
+Windows PowerShell (it neither expands `~` for `gcloud` nor continues lines with `\`):
+
+```powershell
+New-Item -ItemType Directory -Force "$HOME\.config\deng-f1" | Out-Null
+gcloud iam service-accounts keys create "$HOME\.config\deng-f1\f1-pipeline-key.json" --iam-account "$(terraform output -raw service_account)"
+terraform output
+cd ..
+```
+
 ### Step 3: create your `.env`
 
 ```sh
@@ -101,10 +109,13 @@ BQ_DATASET=<your project>.gold               # terraform output gold_dataset
 GCP_KEY_FILE=/Users/<you>/.config/deng-f1/f1-pipeline-key.json   # absolute path
 ```
 
+On Windows, write the key's path as `/c/Users/<you>/.config/deng-f1/f1-pipeline-key.json`,
+not `C:/Users/...`: Kestra splits a volume at every `:` followed by `/`, so a drive letter
+breaks its tasks, while Docker Desktop understands the `/c/...` form.
+
 The Kestra passwords in `.env.example` work as they are. Change them if you like (the
 Kestra password needs 8+ characters with an upper-case letter, a lower-case letter and a
-digit). Never commit `.env`, git ignores it. Leaving the three Google Cloud lines empty
-runs everything locally instead (lake in the Docker volume, no BigQuery).
+digit). Never commit `.env`, git ignores it. The three Google Cloud lines are required.
 
 ### Step 4: check the configuration
 
@@ -119,15 +130,13 @@ value` names the line in `.env` to fix.
 
 ```sh
 docker compose build code
-docker volume create deng_raw_data
 docker compose up -d --wait
 ```
 
 The first command builds `deng-f1-code:local`, the image that contains the pipeline
 scripts, Java and Spark with the Delta Lake jars and the Google Cloud Storage connector
 (Kestra starts every task from it; the build ends with a Spark smoke test). The second
-creates the volume for the local development lake (safe to repeat; with GCP settings it
-stays empty). The third starts Kestra and Kestra's own database. Kestra loads the flow
+starts Kestra and Kestra's own database. Kestra loads the flow
 from `orchestration/flows/` by itself. It takes 1-2 minutes.
 
 **Expected:** the last lines all say `Healthy`, e.g.
@@ -172,7 +181,6 @@ race weekend of the past week, as long as Docker is running.
 docker compose stop        # stop everything, keep all data
 docker compose up -d --wait  # start again
 docker compose down -v     # delete Kestra's executions and logs, the lake stays
-docker volume rm deng_raw_data  # delete the local development lake (not the bucket)
 ```
 
 ---
@@ -278,8 +286,7 @@ gcloud storage du -s gs://<your bucket>/raw
 ```
 
 In the [Cloud Storage console](https://console.cloud.google.com/storage/browser) you can
-also open a file. (Local mode: the files are in the Docker volume `deng_raw_data`, e.g.
-`docker compose run --rm --entrypoint ls code -R data/raw/2026`.)
+also open a file.
 
 ---
 
@@ -299,9 +306,8 @@ also open a file. (Local mode: the files are in the Docker volume `deng_raw_data
 | `check_source` fails with `OpenF1 access denied: Live F1 session in progress`  | OpenF1 blocks everything while an F1 session is live. Kestra retries for about 2 h 45 min (15, 30, 60, 60 min). Otherwise restart the execution manually after the session has ended.                                                         |
 | `fetch` fails with `N sessions failed, re-run to resume`                       | The API was overloaded or offline. Kestra already tried 4 times. Restart the execution later, finished sessions are skipped.                                                                                                                  |
 | `silver` or `gold` fails with `the race of meeting KEY is not built`           | `fetch` or `bronze` wrote nothing for that race, or it failed in an earlier stage (the log says which). Please open an issue with the log.                                                                                                     |
-| `no space left on device`                                                      | Only in local mode: the full history needs about 15 GB. Free disk space (or increase Docker Desktop's disk limit under *Settings → Resources*), then Restart the execution.                                                                  |
 | A task fails with `403 Forbidden` / `does not have storage.objects.create access` | The key in `GCP_KEY_FILE` is not the service account Terraform created, or `LAKE_URI` / `BQ_DATASET` point to another project. Compare `.env` with `terraform output`. |
-| A task fails with `File not found` for `/secrets/gcp-key.json`, or Google says `could not find default credentials` | `GCP_KEY_FILE` in `.env` is empty or not an absolute path to the key. Fix it, then `docker compose up -d --wait` so Kestra picks it up. |
+| A task fails with `File not found` for `/secrets/gcp-key.json`, or Google says `could not find default credentials` | `GCP_KEY_FILE` in `.env` is not an absolute path to the key (on Windows `/c/Users/...`). Fix it, then `docker compose up -d --wait` so Kestra picks it up. |
 
 ---
 
@@ -360,10 +366,10 @@ stint, stop or race) also serve a possible ML use case.
 
 One flow, six tasks. Each task runs one script from [`scripts/`](scripts) in its own
 container from the project image. The logic lives in the package [`src/deng_f1/`](src/deng_f1). `LAKE_URI` is the
-root of the lake: `raw/`, `bronze/`, `silver/`, `gold/`. In production it is the GCS bucket
+root of the lake: `raw/`, `bronze/`, `silver/`, `gold/`. It is the GCS bucket
 (`gs://…`), so `fetch` writes the API responses straight into the bucket, with no local
-copy in between. `BQ_DATASET` makes `gold` also publish every race to BigQuery. Both come
-from `.env`; empty means the local development lake (`/app/data`) and no BigQuery.
+copy in between. `BQ_DATASET` is the BigQuery dataset `gold` publishes every race to. Both
+come from `.env`.
 
 | # | Task           | Script                                            | What it does                                                                                                                  | Fails when                                         | Retry |
 |---|----------------|---------------------------------------------------|-------------------------------------------------------------------------------------------------------------------------------|----------------------------------------------------|-------|
@@ -476,8 +482,9 @@ transformation, so from BigQuery's side that last step is ETL.
 Gold therefore exists twice, on purpose: the **Delta tables in the lake are the system of
 record** (complete, open format, readable by any engine without BigQuery, and the source
 of gold's bookmarks), and **BigQuery is the serving copy** for the strategist's SQL. Every
-race is written to both in the same step, and BigQuery can always be rebuilt from the
-lake.
+race is written to both in the same step. If BigQuery is lost, `gold.py --full-refresh`
+rebuilds it: it drops the BigQuery tables and builds every race again from silver in the
+lake (it does not copy the gold Delta tables).
 
 ```text
 raw (JSON files)  →  bronze (typed)  →  silver (cleaned)  →  gold (star schema + mart, for the strategist)
@@ -818,8 +825,6 @@ feedback on the midterm:
   load jobs are free; reading data back from the bucket to the laptop is network egress
   (about 0.12 USD per GB, so a full rebuild of all races costs about 1-2 USD); queries on
   the small gold tables stay in BigQuery's free tier.
-- **Moving an existing local lake:** upload `raw/` from the volume to the bucket once
-  (no API requests), then run bronze, silver and gold without `--meeting-key`.
 ## 12. Repository structure
 
 ```text
@@ -840,8 +845,7 @@ feedback on the midterm:
 └── terraform/                GCP bucket, BigQuery dataset, service account
 ```
 
-The lake is not in the repo folder: it lives in the GCS bucket (see 2.4), or in local
-mode in the Docker volume `deng_raw_data`.
+The lake is not in the repo folder: it lives in the GCS bucket (see 2.4).
 
 ## 13. Limitations
 

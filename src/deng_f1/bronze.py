@@ -143,7 +143,7 @@ def replace(df: DataFrame, path: str, predicate: str) -> None:
 def read_typed(spark: SparkSession, paths: list[UPath], table: str) -> DataFrame:
     """Read JSON files with the table's schema; an unknown field or a wrong type fails.
 
-    Python reads the files (local disk or GCS, like fetch writes them) and Spark parses
+    Python reads the files from GCS (gcsfs, like fetch writes them) and Spark parses
     the text: each file is one JSON array, and every element becomes a row. Spark's own
     gs:// reader fails on some small multi-line JSON files (GCS connector 3.x), so raw
     JSON does not go through it; the Delta tables (Parquet) still do.

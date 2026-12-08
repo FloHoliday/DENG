@@ -179,9 +179,8 @@ def spark_race_date(spark: SparkSession):
 def run(
     spark: SparkSession, full_refresh: bool = False, meeting_key: int | None = None
 ) -> int:
-    """Build gold in the lake; with BQ_DATASET set, also publish every race to BigQuery."""
-    publisher = to_bigquery if bigquery.enabled() else None
-    if full_refresh and publisher:
+    """Build gold in the lake and publish every race to BigQuery."""
+    if full_refresh:
         bigquery.drop_tables(list(KEYS))
     return stage.run(
         spark,
@@ -192,5 +191,5 @@ def run(
         checks,
         full_refresh,
         meeting_key,
-        publisher,
+        to_bigquery,
     )

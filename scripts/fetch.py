@@ -23,7 +23,7 @@ if __name__ == "__main__":
         "--raw-dir",
         type=UPath,
         default=lake("raw"),
-        help="local path or gs://bucket/path, default: <LAKE_URI>/raw (written straight to GCS when LAKE_URI is gs://)",
+        help="gs://bucket/path, default: <LAKE_URI>/raw",
     )
     parser.add_argument(
         "--refresh",

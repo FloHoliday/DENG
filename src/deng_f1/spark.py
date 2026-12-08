@@ -6,17 +6,21 @@ from delta import configure_spark_with_delta_pip
 from pyspark.sql import SparkSession
 from upath import UPath
 
-# Root of the lake: gs://<bucket> in production (Terraform output `lake_uri`), or a local
-# folder for development (default `data`, the deng_raw_data volume in Docker).
-# raw/, bronze/, silver/ and gold/ sit below it.
-LAKE_URI = os.environ.get("LAKE_URI", "data")
 # Google's Hadoop connector for gs:// paths, downloaded into the image (see Dockerfile).
 GCS_CONNECTOR = os.environ.get("GCS_CONNECTOR_JAR", "/opt/jars/gcs-connector.jar")
 
 
 def lake(*parts: str) -> UPath:
+    """A path in the lake: gs://<bucket> (Terraform output `lake_uri`), from LAKE_URI.
+
+    raw/, bronze/, silver/ and gold/ sit below it. Read here, not at import, because the
+    image build runs the Spark smoke test without it.
+    """
+    root = os.environ.get("LAKE_URI", "")
+    if not root.startswith("gs://"):
+        raise ValueError(f"LAKE_URI must be gs://<bucket>, got {root!r}")
     # Delta only accepts absolute paths in delta.`<path>`.
-    return UPath(LAKE_URI).absolute().joinpath(*parts)
+    return UPath(root).absolute().joinpath(*parts)
 
 
 def session(app: str) -> SparkSession:

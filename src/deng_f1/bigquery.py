@@ -5,8 +5,8 @@ into BigQuery, which does no transformation of its own. Every table is partition
 race_date, and a race is loaded into exactly its own day partition with WRITE_TRUNCATE:
 one atomic load job per table, free of charge, and a rerun replaces only that race.
 
-Enabled when BQ_DATASET is set (Terraform output `gold_dataset`, e.g. my-project.gold);
-it needs the lake on GCS, because load jobs read the race's Parquet files from there.
+The dataset is BQ_DATASET (Terraform output `gold_dataset`, e.g. my-project.gold). Load
+jobs read the race's Parquet files from the lake bucket.
 """
 
 import os
@@ -25,11 +25,9 @@ PARTITION_FIELD = "race_date"
 CLUSTERING: dict[str, list[str]] = {}
 
 
-def enabled() -> bool:
-    return bool(DATASET)
-
-
 def _client() -> bigquery.Client:
+    if "." not in DATASET:
+        raise ValueError(f"BQ_DATASET must be <project>.<dataset>, got {DATASET!r}")
     project = DATASET.split(".")[0]
     return bigquery.Client(project=project)
 
@@ -39,8 +37,6 @@ def publish(df: DataFrame, table: str, session_key: int, race_date: date) -> Non
 
     `df` may be empty (a race without an undercut): the load then empties the partition.
     """
-    if not str(lake()).startswith("gs://"):
-        raise ValueError("BQ_DATASET needs the lake on GCS (LAKE_URI=gs://...)")
     other = df.where(f"{PARTITION_FIELD} <> DATE'{race_date}'").count()
     if other:
         raise ValueError(

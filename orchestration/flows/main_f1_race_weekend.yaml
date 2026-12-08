@@ -58,11 +58,10 @@ pluginDefaults:
         type: io.kestra.plugin.scripts.runner.docker.Docker
         pullPolicy: NEVER  # built locally with `docker compose build code`
         volumes:
-          - "deng_raw_data:/app/data"  # local lake (development), from docker-compose.yml
           - "{{ envs.gcp_key_file }}:/secrets/gcp-key.json:ro"  # service-account key
       env:
-        # From .env via docker-compose.yml: the lake (gs://<bucket>, or /app/data locally)
-        # and the BigQuery dataset gold is published to (empty: no BigQuery).
+        # From .env via docker-compose.yml: the lake (gs://<bucket>) and the BigQuery
+        # dataset gold is published to.
         LAKE_URI: "{{ envs.lake_uri }}"
         BQ_DATASET: "{{ envs.bq_dataset }}"
         GOOGLE_APPLICATION_CREDENTIALS: /secrets/gcp-key.json
