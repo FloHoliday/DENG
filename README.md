@@ -16,11 +16,8 @@ a race weekend.
 > read and write only GCP. Without GCP settings the same pipeline runs fully locally
 > (lake in a Docker volume, no BigQuery), for development. v0.2 (PostgreSQL) is tag `v0.2.0`.
 
-**Reviewers (instructors, peer teams): [three ways to check this project](#0-three-ways-to-check-this-project)**, from 5 minutes without any setup to a full run in your own GCP project.
-
 **Contents**
 
-0. [Three ways to check this project](#0-three-ways-to-check-this-project)
 
 1. [Quick start: run it on your laptop](#1-quick-start-run-it-on-your-laptop)
 2. [Verify the result](#2-verify-the-result)
@@ -37,51 +34,6 @@ a race weekend.
 13. [Limitations](#13-limitations)
 
 ---
-
-## 0. Three ways to check this project
-
-| Way | What you see | You need | Time |
-|---|---|---|---|
-| **A. Look at our results** | our real gold tables in BigQuery, with the verification queries in [2.3](#23-query-the-data) and [7.4](#74-partitioning-and-clustering-bigquery) | any Google account (no request, no billing: the free BigQuery sandbox is enough) | 5 min |
-| **B. Reproduce it fully in your own GCP project** | the whole pipeline: Terraform creates your bucket and dataset, Kestra fetches races from OpenF1 into your bucket and publishes them to your BigQuery | a GCP project with billing (a few USD at most), Docker, gcloud, Terraform | 30 min setup + about 5 min per race |
-| **C. Run it locally without GCP** | the same pipeline, but the lake stays in a Docker volume and gold is not published to BigQuery | Docker only | 15 min setup + about 5 min per race |
-
-**A. Look at our results (read-only).** Our BigQuery dataset `deng-f1-hs26.gold` is
-readable by anyone signed in with a Google account, like Google's public datasets (the
-source data is public; read-only; your queries run in your own project, so they cost us
-nothing and you nothing within the free tier):
-
-1. Open the [BigQuery console](https://console.cloud.google.com/bigquery) with any Google
-   account. Without a GCP project, accept the free **BigQuery sandbox** when asked (no
-   billing needed).
-2. In a new SQL tab, run this check (it must return 34 or more races, one row per race):
-
-   ```sql
-   SELECT season, COUNT(*) AS races
-   FROM `deng-f1-hs26.gold.dim_race`
-   GROUP BY season
-   ORDER BY season
-   ```
-
-3. Run the queries in [2.3](#23-query-the-data) and the partition query in
-   [7.4](#74-partitioning-and-clustering-bigquery), writing `` `deng-f1-hs26.gold.` ``
-   instead of `gold.` (e.g. `` FROM `deng-f1-hs26.gold.fct_lap` ``). The row counts of the
-   reference race and the Singapore split must match the numbers printed there.
-4. To browse the table list, click **+ Add** (or **Add data**) → *Star a project by name* →
-   `deng-f1-hs26`.
-
-The lake bucket (raw JSON and Delta tables) stays private. Reviewers who also want to
-browse it can send us their Google account: we add it to `viewers` in Terraform
-(bucket object viewer, BigQuery data viewer and job user), see [Cloud setup](#11-cloud-setup-terraform).
-
-**B. Reproduce it fully** in your own project: follow the [quick start](#1-quick-start-run-it-on-your-laptop)
-below, all six steps. Step 2 creates your own bucket, dataset and service account; nothing
-touches our project.
-
-**C. Locally without GCP:** follow the quick start but skip step 2 and leave `LAKE_URI`,
-`BQ_DATASET` and `GCP_KEY_FILE` in `.env` empty. Check the result with
-`docker compose run --rm code scripts/gold.py` (see [2.2](#22-run-the-checks-yourself));
-the BigQuery queries in 2.3 do not apply.
 
 ## 1. Quick start: run it on your laptop
 
@@ -255,7 +207,9 @@ the command exits with an error if one fails.
 ### 2.3 Query the data
 
 The gold tables are in the BigQuery dataset `gold` of your GCP project (`terraform
-output gold_dataset`). Open the [BigQuery console](https://console.cloud.google.com/bigquery),
+output gold_dataset`). Our own results are readable by anyone signed in with a Google
+account, read-only: write `` `deng-f1-hs26.gold.` `` instead of `gold.` in the queries
+below (from any project, e.g. the free BigQuery sandbox). Open the [BigQuery console](https://console.cloud.google.com/bigquery),
 select the project and run the queries below in a new SQL tab. All tables are partitioned
 by `race_date` (see [Partitioning and clustering](#74-partitioning-and-clustering-bigquery)).
 
@@ -504,6 +458,12 @@ cleaned and modelled there with Spark SQL, one race at a time. The lakehouse is 
 target system, so the transformation happens inside it. BigQuery serves gold: Spark
 builds the finished tables and publishes them there. BigQuery itself does no
 transformation, so from BigQuery's side that last step is ETL.
+
+Gold therefore exists twice, on purpose: the **Delta tables in the lake are the system of
+record** (complete, open format, readable by any engine without BigQuery, and the source
+of gold's bookmarks), and **BigQuery is the serving copy** for the strategist's SQL. Every
+race is written to both in the same step, and BigQuery can always be rebuilt from the
+lake.
 
 ```text
 raw (JSON files)  →  bronze (typed)  →  silver (cleaned)  →  gold (star schema + mart, for the strategist)
@@ -805,12 +765,8 @@ Problems we found in v0.2 (and verified) and how v1.0 fixes them:
 | BigQuery dataset `gold` | `europe-west6`, holds the gold tables the pipeline publishes |
 | service account `f1-pipeline` | may read and write objects in that bucket only, write tables in `gold` only, and run BigQuery jobs (loads): least privilege |
 | APIs | Storage, BigQuery, IAM and Cloud Resource Manager switched on in the project |
-| public gold (`public_gold`) | optional: dataset `gold` readable by any signed-in Google account (`allAuthenticatedUsers`), read-only; readers' queries run in their own project. On for our project ([way A](#0-three-ways-to-check-this-project)) |
-| reviewers (`viewers`) | optional list of Google accounts (`user:…`/`group:…`) with **read-only** access: objects in the bucket, data in `gold`, running queries in our project; for reviewers who also want to see the lake |
+| public gold (`public_gold`) | optional: dataset `gold` readable by any signed-in Google account (`allAuthenticatedUsers`), read-only, like Google's public datasets; readers' queries run in their own project. On for our project, so our results can be checked without access to it |
 
-- **Adding a reviewer:** add `"user:name@example.com"` to `viewers` in `terraform.tfvars`,
-  then `terraform apply` (3 resources per reviewer). Removing them from the list and
-  applying again revokes the access.
 - **State:** local (`terraform.tfstate`, git-ignored). A remote backend would need a
   bucket before Terraform exists, and only one of us applies.
 - **Credentials:** the service-account key is created by hand (quick start, step 2),

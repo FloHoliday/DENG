@@ -10,8 +10,3 @@ output "gold_dataset" {
 output "service_account" {
   value = google_service_account.pipeline.email
 }
-
-output "viewers" {
-  description = "Reviewers with read-only access"
-  value       = var.viewers
-}
