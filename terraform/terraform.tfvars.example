@@ -2,7 +2,5 @@
 project_id  = "your-course-project-id"
 bucket_name = "your-unique-bucket-name-f1-lake"
 # region    = "europe-west6"
-# Read-only reviewers (instructors, peer teams): bucket objects, gold tables, queries.
-# viewers   = ["user:teacher@hslu.ch", "user:peer@stud.hslu.ch"]
 # Gold readable by anyone with a Google account (read-only, queries billed to the reader).
 # public_gold = true

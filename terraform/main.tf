@@ -76,31 +76,6 @@ resource "google_project_iam_member" "pipeline_jobs" {
   member  = google_service_account.pipeline.member
 }
 
-# Read-only access for reviewers (instructors, peer teams), so they can check the lake
-# and run the README's verification queries on our data without a GCP project or key of
-# their own. They sign in with their own Google account; nothing is shared.
-resource "google_storage_bucket_iam_member" "viewers_lake" {
-  for_each = toset(var.viewers)
-  bucket   = google_storage_bucket.lake.name
-  role     = "roles/storage.objectViewer"
-  member   = each.value
-}
-
-resource "google_bigquery_dataset_iam_member" "viewers_gold" {
-  for_each   = toset(var.viewers)
-  dataset_id = google_bigquery_dataset.gold.dataset_id
-  role       = "roles/bigquery.dataViewer"
-  member     = each.value
-}
-
-# Running a query is a job in this project (billed to it; the gold tables are a few MB).
-resource "google_project_iam_member" "viewers_jobs" {
-  for_each = toset(var.viewers)
-  project  = var.project_id
-  role     = "roles/bigquery.jobUser"
-  member   = each.value
-}
-
 # Optional: gold readable by anyone signed in with a Google account, like Google's public
 # datasets. The source (OpenF1) is public and gold holds no personal data beyond public
 # driver names; it is read-only, and readers' queries run (and are billed) in their own
