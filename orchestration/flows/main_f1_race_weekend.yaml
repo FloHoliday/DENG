@@ -6,8 +6,7 @@ description: |
   One execution loads at most one race weekend.
   History: Triggers tab → monday_after_race_weekend → Backfill executions from 2023-01-01.
   Manual run: set `date` to load the race of the 7 days before it (default: today).
-  Corrections: recheck_two_weeks_later re-fetches every race two weeks later with `refresh`
-  (SHA-256 per file); set `refresh` by hand to re-check any race or, in a backfill, a period.
+  Corrections: set `refresh` to re-fetch a race (SHA-256 per file) or, in a backfill, a period.
 
 inputs:
   - id: date
@@ -22,12 +21,9 @@ inputs:
       (SHA-256). Only a correction at the source replaces files and rebuilds the race.
 
 variables:
-  # The re-check trigger looks at the race of two weeks earlier.
   day: >-
     {{ trigger.date is defined
-       ? (trigger.id == 'recheck_two_weeks_later'
-          ? (trigger.date | dateAdd(-14, 'DAYS') | date('yyyy-MM-dd'))
-          : (trigger.date | date('yyyy-MM-dd')))
+       ? (trigger.date | date('yyyy-MM-dd'))
        : inputs.date ?? (now(timeZone="Europe/Zurich") | date('yyyy-MM-dd')) }}
 
 concurrency:
@@ -39,16 +35,6 @@ triggers:
     type: io.kestra.plugin.core.trigger.Schedule
     cron: "0 6 * * 1"
     timezone: Europe/Zurich
-
-  # OpenF1 corrects finished races now and then (e.g. tyre ages, stop durations). Every
-  # race is checked once more two weeks later: unchanged files change nothing, a
-  # corrected file rebuilds the race in bronze, silver, gold and BigQuery.
-  - id: recheck_two_weeks_later
-    type: io.kestra.plugin.core.trigger.Schedule
-    cron: "0 7 * * 1"
-    timezone: Europe/Zurich
-    inputs:
-      refresh: true
 
 pluginDefaults:
   - type: io.kestra.plugin.scripts.shell.Commands

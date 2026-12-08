@@ -349,8 +349,8 @@ stint, stop or race) also serve a possible ML use case.
 - **Update behaviour:** a new race appears after each race weekend. Most finished races
   stay the same (the 2026 Singapore race fetched 3 and 6 days later was byte-identical),
   but not all: re-fetching 2026 Bahrain on 20 Nov 2026 showed corrected `stints` (tyre
-  ages) and `pit` (`stop_duration` filled in). The pipeline therefore checks every race
-  again two weeks later and on demand (see [6.1](#61-fetch-ingestion), refresh).
+  ages) and `pit` (`stop_duration` filled in). The pipeline therefore re-checks a race or a
+  period on demand (see [6.1](#61-fetch-ingestion), refresh).
 - **Known data-quality issues** (handled in silver):
     - `throttle` goes up to 104 (about 10 % of samples), `brake` is 0/100/104.
     - `gap_to_leader` / `interval` are seconds or text like `+1 LAP`.
@@ -418,9 +418,8 @@ is loaded. A rerun skips everything that is already complete.
       `completed_at` and the `changed_files`) makes bronze, silver, gold and BigQuery
       rebuild exactly that race. The bucket's object versioning keeps the previous file
       for 90 days, so every correction stays traceable.
-- **When:** the trigger `recheck_two_weeks_later` (Monday 07:00) re-checks the race of two
-  weeks earlier automatically, when most corrections have arrived. Any other race or
-  period: run the flow with `refresh` set (or a backfill with `refresh` over a date range).
+- **When:** on demand: run the flow with `refresh` set for one race (or a backfill with
+  `refresh` over a date range).
 
   Tested: a deliberately changed `stints.json` was detected, replaced and the race rebuilt
   through to gold; a second refresh reported `unchanged` and rebuilt nothing; on the real
@@ -702,7 +701,7 @@ so every way of running the flow again is safe:
 | Missed Mondays (Docker was off)   | nothing: when Kestra starts again it runs the missed Mondays by itself, one after the other. For older gaps: **Triggers** tab → `monday_after_race_weekend` → **Backfill executions** with a date range | each run uses its own scheduled date, not today                            |
 | Full history or a specific period | **Backfill executions** from e.g. `2023-01-01`. One race: **Execute** with `date` = the Monday after it             | one race per execution, already loaded races are skipped                   |
 | Two runs at once                  | they queue (`concurrency: limit 1`)                                                                                 | they never write the same files or rows at the same time                   |
-| OpenF1 corrected an older race    | nothing for the two weeks after a race (`recheck_two_weeks_later`); older: **Execute** with `date` = the Monday after that race and `refresh` = true | only files whose SHA-256 changed are replaced, and only then is the race rebuilt |
+| OpenF1 corrected an older race    | **Execute** with `date` = the Monday after that race and `refresh` = true (a period: backfill with `refresh`) | only files whose SHA-256 changed are replaced, and only then is the race rebuilt |
 
 Kestra watches `orchestration/flows/` (mounted to `/flows`, see
 [`orchestration/application.yaml`](orchestration/application.yaml)): the flow is created on
@@ -796,7 +795,7 @@ feedback on the midterm:
 | W2 | **Models dropped and rebuilt on every run** (`DROP SCHEMA … CASCADE`): every run recomputed all races to add one, readers were blocked until the commit (the README claimed they saw the previous version), `CASCADE` silently deleted an analyst's view on the mart, and no run recorded what it rebuilt. | Persistent tables, updated **per race**: only races with a newer input are rebuilt (`replaceWhere`), readers keep the old version until the race's commit, each run logs the races it built, a definition change needs `--full-refresh`. |
 | W4 | **One bad race blocked everything.** The transform built all races in one transaction: one duplicate key failed it, and because the bad race stayed in `raw`, every later run failed too.                                                                                                                         | Each race is built and checked on its own; a failed race publishes nothing and is retried in the next run, all other races are published. The run still ends red and names the race. A code bug still fails every race, as it should.   |
 | F1 | **The cause of a position change on a pit lap was guessed from the lap** (instructor feedback): every swap on a pit-in or pit-out lap counted as `pit`, even when the car was passed on track before it entered the pits; the "four parts add up" check cannot see this, because the total stays the same. | On a pit lap the **moment of the pass** from the timestamped position feed decides: `pit` only if it lies inside a pit-lane visit (± 20 s), otherwise `on_track` or `neutralised`; `cause_basis` records the rule, validated on 126 swaps (see [7.2](#72-facts-gold)). |
-| F2 | **Corrected historical data was never picked up** (instructor feedback): `_SUCCESS` and existing files were always reused, and deleting `_SUCCESS` alone left the old files in use. | `fetch --refresh` compares every file with the source by SHA-256 and only then replaces it and rebuilds the race; a second weekly trigger re-checks each race two weeks later (see [6.1](#61-fetch-ingestion)). |
+| F2 | **Corrected historical data was never picked up** (instructor feedback): `_SUCCESS` and existing files were always reused, and deleting `_SUCCESS` alone left the old files in use. | `fetch --refresh` compares every file with the source by SHA-256 and only then replaces it and rebuilds the race, run on demand for a race or a period (see [6.1](#61-fetch-ingestion)). |
 
 ## 11. Cloud setup (Terraform)
 
@@ -880,9 +879,8 @@ The lake is not in the repo folder: it lives in the GCS bucket (see 2.4).
   the raw JSON with Python (`gcsfs`) and lets Spark parse the text; and its vectored
   Parquet reads clash with Spark's Hadoop version, so they are switched off. Both cost
   nothing at this data size.
-- Corrections are picked up automatically only within the two-week re-check; one that
-  OpenF1 makes months later (as seen for 2026 Bahrain) needs a manual refresh of that
-  race or period. A refresh downloads the whole race again (about 2 minutes, within the
+- Corrections are not picked up automatically: a race OpenF1 corrects later (as seen for
+  2026 Bahrain) needs a manual refresh of that race or period. A refresh downloads the whole race again (about 2 minutes, within the
   API limit), because OpenF1 offers no "last modified" information to ask first.
 - A race's tables are replaced one Delta commit per table, not in one transaction across
   tables. The bookmark is written last, so a race that fails half-way is rebuilt.
