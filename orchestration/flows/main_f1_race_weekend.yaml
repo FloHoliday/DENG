@@ -6,17 +6,28 @@ description: |
   One execution loads at most one race weekend.
   History: Triggers tab → monday_after_race_weekend → Backfill executions from 2023-01-01.
   Manual run: set `date` to load the race of the 7 days before it (default: today).
+  Corrections: recheck_two_weeks_later re-fetches every race two weeks later with `refresh`
+  (SHA-256 per file); set `refresh` by hand to re-check any race or, in a backfill, a period.
 
 inputs:
   - id: date
     type: DATE
     required: false
     description: Manual runs only. Ingest the race of the 7 days before this date (empty = today).
+  - id: refresh
+    type: BOOL
+    defaults: false
+    description: >-
+      Download an already fetched race again and compare every file with the stored one
+      (SHA-256). Only a correction at the source replaces files and rebuilds the race.
 
 variables:
+  # The re-check trigger looks at the race of two weeks earlier.
   day: >-
     {{ trigger.date is defined
-       ? (trigger.date | date('yyyy-MM-dd'))
+       ? (trigger.id == 'recheck_two_weeks_later'
+          ? (trigger.date | dateAdd(-14, 'DAYS') | date('yyyy-MM-dd'))
+          : (trigger.date | date('yyyy-MM-dd')))
        : inputs.date ?? (now(timeZone="Europe/Zurich") | date('yyyy-MM-dd')) }}
 
 concurrency:
@@ -28,6 +39,16 @@ triggers:
     type: io.kestra.plugin.core.trigger.Schedule
     cron: "0 6 * * 1"
     timezone: Europe/Zurich
+
+  # OpenF1 corrects finished races now and then (e.g. tyre ages, stop durations). Every
+  # race is checked once more two weeks later: unchanged files change nothing, a
+  # corrected file rebuilds the race in bronze, silver, gold and BigQuery.
+  - id: recheck_two_weeks_later
+    type: io.kestra.plugin.core.trigger.Schedule
+    cron: "0 7 * * 1"
+    timezone: Europe/Zurich
+    inputs:
+      refresh: true
 
 pluginDefaults:
   - type: io.kestra.plugin.scripts.shell.Commands
@@ -81,6 +102,7 @@ tasks:
           - >-
             python scripts/fetch.py
             --meeting-key {{ outputs.find_race.vars.meeting_key }}
+            {{ inputs.refresh ? '--refresh' : '' }}
 
       - id: bronze
         type: io.kestra.plugin.scripts.shell.Commands

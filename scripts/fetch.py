@@ -25,9 +25,14 @@ if __name__ == "__main__":
         default=lake("raw"),
         help="local path or gs://bucket/path, default: <LAKE_URI>/raw (written straight to GCS when LAKE_URI is gs://)",
     )
+    parser.add_argument(
+        "--refresh",
+        action="store_true",
+        help="download already fetched sessions again and replace only files that changed at the source (SHA-256)",
+    )
     args = parser.parse_args()
 
-    failed = fetch.run(args.meeting_key, args.raw_dir)
+    failed = fetch.run(args.meeting_key, args.raw_dir, args.refresh)
     # Fail fast: nothing is loaded until every session is complete; a re-run resumes.
     if failed:
         sys.exit(f"{failed} sessions failed, re-run to resume")
