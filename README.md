@@ -221,29 +221,31 @@ below (from any project, e.g. the free BigQuery sandbox). Open the [BigQuery con
 select the project and run the queries below in a new SQL tab. All tables are partitioned
 by `race_date` (see [Partitioning and clustering](#74-partitioning-and-clustering-bigquery)).
 
-**Reference race: 2026 Singapore Grand Prix** (`session_key = 11388`). These numbers are
-the same on every machine:
+**Reference race: 2026 Singapore Grand Prix** (`session_key = 11388`, `race_date =
+2026-10-11`). The `race_date` filter makes BigQuery read only that race's partition (the
+console shows the bytes processed before you run it). These numbers are the same on
+every machine:
 
 ```sql
 SELECT 'fct_lap' AS table_name, count(*) AS row_count
 FROM gold.fct_lap
-WHERE session_key = 11388
+WHERE race_date = '2026-10-11'
 UNION ALL
 SELECT 'fct_stint', count(*)
 FROM gold.fct_stint
-WHERE session_key = 11388
+WHERE race_date = '2026-10-11'
 UNION ALL
 SELECT 'fct_pit_stop', count(*)
 FROM gold.fct_pit_stop
-WHERE session_key = 11388
+WHERE race_date = '2026-10-11'
 UNION ALL
 SELECT 'fct_lap_telemetry', count(*)
 FROM gold.fct_lap_telemetry
-WHERE session_key = 11388
+WHERE race_date = '2026-10-11'
 UNION ALL
 SELECT 'mart_race_outcome', count(*)
 FROM gold.mart_race_outcome
-WHERE session_key = 11388
+WHERE race_date = '2026-10-11'
 ```
 
 | table_name        | row_count |
