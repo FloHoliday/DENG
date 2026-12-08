@@ -263,10 +263,9 @@ GROUP BY circuit_short_name, season
 
 | circuit_short_name | season | moved_lap1 | moved_on_track | moved_in_pits | moved_other |
 |--------------------|--------|------------|----------------|---------------|-------------|
-| Singapore          | 2026   | 22         | 40             | 11            | 10          |
+| Singapore          | 2026   | 22         | 38             | 13            | 10          |
 
-With the full history loaded, the same query also returns 2023 (20, 29, 35, 39),
-2024 (16, 27, 44, 0) and 2025 (20, 34, 40, 2).
+With the full history loaded, the same query also returns 2023 (20, 29, 35, 39).
 
 ### 2.4 Look at the raw files
 
@@ -578,7 +577,7 @@ measurable thing per row, which is what the mart and analyses aggregate.
 | `fct_stint`            | (session, driver, stint)                      | compound, length, clean laps, degradation (s/lap), grip loss (km/h/lap)                                               |
 | `fct_pit_stop`         | (session, driver, in-lap)                     | lane time, stationary time, under neutralisation, red flag, penalty, `is_real_stop`, compounds before/after, pit loss |
 | `fct_race_result`      | (session, driver)                             | grid, finish, positions gained, number of stops, strategy (e.g. `M-H`)                                                |
-| `fct_position_swap`    | (session, lap, gaining driver, losing driver) | every swap of two cars from one lap end to the next, with its cause: `on_track`, `pit` or `neutralised`               |
+| `fct_position_swap`    | (session, lap, gaining driver, losing driver) | every swap of two cars from one lap end to the next, with its cause: `on_track`, `pit` or `neutralised`; on a pit lap decided by the moment of the pass (`pass_time`, `cause_basis`), see below |
 | `fct_undercut_attempt` | (session, driver, lap)                        | car directly behind pits first, the car ahead pits 1-3 laps later. Success if ahead afterwards                        |
 
 **Cleaning rules (and why):**
@@ -600,6 +599,24 @@ measurable thing per row, which is what the mart and analyses aggregate.
   starts a new stint after a penalty or red flag and misses some real stops.
 - Degradation per stint = slope of fuel-corrected lap time over tyre age (clean laps
   only, at least 5), so every driver is only compared with themselves.
+
+**Cause of a position change on a pit lap (validated against the instructor's midterm feedback):**
+the midterm rule called every swap `pit` as soon as one of the two cars was on a pit-in or
+pit-out lap. But a car can be overtaken on track and only then enter the pits in the same
+lap, and the check "the four parts add up" cannot catch such a misclassification, because
+the total stays the same. Now, on a pit lap, the **moment of the pass** decides: the first
+change in the position feed (`silver_position`, timestamped) after which the gaining car is
+ahead. Only if that moment lies inside a pit-lane visit of one of the two cars (entry =
+exit − lane duration, ± 20 s for the feed's delay) is the cause `pit`; otherwise
+`on_track` (or `neutralised` under a Safety Car/VSC). `cause_basis` records which rule
+decided; without a moment in the feed the lap rule is the fallback, and a gold `warn`
+check counts those cases (none so far).
+
+| Validation (Singapore 2023 and 2026, 126 swaps on pit laps) | Result |
+|---|---|
+| reclassified from `pit` to `on_track` | 7, e.g. 2023 lap 19: Zhou and Bottas passed Sargeant on track before he pitted |
+| margin 0 / 10 / 20 / 30 / 60 s | 12 / 8 / **7** / 7 / 6 on track: stable from 20 to 30 s, so 20 s |
+| effect on the mart | per driver, e.g. Sargeant 2023: in the pits −2 → +1, on track +1 → −2; the four parts still add up (gold check) |
 
 ### 7.3 Mart (gold)
 
@@ -839,8 +856,9 @@ mode in the Docker volume `deng_raw_data`.
 - Laps are matched to Safety Car periods by the leader's lap number, and telemetry
   samples to laps by timestamp (from the start of one lap to the start of the next).
 - Position changes are derived from lap-end positions: a car that passes and is passed
-  back within the same lap is not counted, and a swap on a lap where one of the two cars
-  pits counts as `pit`, even if it was a real overtake.
+  back within the same lap is not counted. On pit laps the cause depends on the position
+  feed's timestamps, which lag the real pass by a few seconds (hence the 20 s margin); a
+  pass right at the pit-lane entry can still be classified either way.
 - A car that drives through the pit lane under Safety Car without changing tyres still
   counts as a real stop: OpenF1 has no tyre-change flag and its stint data is not
   reliable enough to detect it. Such stops are excluded from pit loss (neutralised), but

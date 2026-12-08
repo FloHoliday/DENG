@@ -142,6 +142,16 @@ def checks(spark: SparkSession) -> list[Check]:
                            nullif(regexp_extract(rc.message, 'CAR ([0-9]+)', 1), '') AS INT)
                  )""",
         ),
+        # A pit-lap swap is classified by the moment of the pass; without a moment in the
+        # position feed the lap rule decides (pit), which may be wrong (see the SQL).
+        sql_check(
+            spark,
+            "fct_position_swap: every pit-lap swap has a pass time in the position feed",
+            """SELECT count(*), concat_ws(', ', slice(collect_list(
+                       concat(gaining_driver, '>', losing_driver, ' lap ', lap_number)), 1, 5))
+               FROM fct_position_swap WHERE cause_basis = 'pit lap, no pass time'""",
+            "warn",
+        ),
         # Otherwise a position change is counted twice or missed.
         sql_check(
             spark,
