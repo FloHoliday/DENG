@@ -1,5 +1,6 @@
 """Fetch step: fetch the raw OpenF1 data of one race weekend and save it unchanged as JSON."""
 
+import hashlib
 import json
 import re
 import sys
@@ -136,25 +137,57 @@ def write_json(path: UPath, data: list | dict) -> None:
     tmp.replace(path)
 
 
-def fetch_to_file(client: OpenF1Client, path: UPath, endpoint: str, **params) -> int:
-    """Fetch one endpoint into `path` and return its row count."""
-    if path.exists():
-        rows = len(json.loads(path.read_text(encoding="utf-8")))
+def sha256(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def fetch_to_file(
+    client: OpenF1Client,
+    path: UPath,
+    endpoint: str,
+    refresh: bool = False,
+    changed: list[str] | None = None,
+    **params,
+) -> int:
+    """Fetch one endpoint into `path` and return its row count.
+
+    An existing file is reused, unless `refresh`: then the endpoint is fetched again and
+    the file is only replaced if the new content differs (SHA-256); the names of replaced
+    files are appended to `changed`.
+    """
+    old = path.read_text(encoding="utf-8") if path.exists() else None
+    if old is not None and not refresh:
+        rows = len(json.loads(old))
         print(f"skip  {path.name:<40} {rows:6d} rows (exists)")
         return rows
     start = time.monotonic()
     data = client.get(endpoint, params)
     if not data and endpoint not in MAY_BE_EMPTY:
         raise ValueError(f"{endpoint}: no data for {params}")
+    if old is not None and sha256(json.dumps(data)) == sha256(old):
+        print(f"same  {path.name:<40} {len(data):6d} rows (unchanged at the source)")
+        return len(data)
     write_json(path, data)
+    action = "fetch" if old is None else "NEW  "
     print(
-        f"fetch {path.name:<40} {len(data):6d} rows in {time.monotonic() - start:.1f}s"
+        f"{action} {path.name:<40} {len(data):6d} rows in {time.monotonic() - start:.1f}s"
+        + (
+            ""
+            if old is None
+            else f" (changed at the source, was {len(json.loads(old))} rows)"
+        )
     )
+    if old is not None and changed is not None:
+        changed.append(path.name)
     return len(data)
 
 
 def fetch_car_data(
-    client: OpenF1Client, session_dir: UPath, session_key: int
+    client: OpenF1Client,
+    session_dir: UPath,
+    session_key: int,
+    refresh: bool = False,
+    changed: list[str] | None = None,
 ) -> dict[str, int]:
     drivers = json.loads((session_dir / "drivers.json").read_text(encoding="utf-8"))
     counts = {}
@@ -164,6 +197,8 @@ def fetch_car_data(
             client,
             session_dir / f"{name}.json",
             "car_data",
+            refresh,
+            changed,
             session_key=session_key,
             driver_number=driver_number,
         )
@@ -174,16 +209,24 @@ def fetch_session(
     client: OpenF1Client,
     session: dict,
     meeting_dir: UPath,
+    refresh: bool = False,
 ) -> bool:
+    """Fetch one session; with `refresh`, check a complete session for source corrections.
+
+    A new _SUCCESS (newer completed_at) is only written if the session was incomplete or
+    a file changed: that is what makes bronze, silver and gold rebuild the race.
+    """
     session_key = session["session_key"]
     session_dir = meeting_dir / f"{session_key}_{slug(session['session_name'])}"
     print(f"== {session['session_name']} (session_key={session_key}) -> {session_dir}")
+    complete = (session_dir / "_SUCCESS").exists()
     # Keep the marker unchanged so the store step doesn't reload the session.
-    if (session_dir / "_SUCCESS").exists():
+    if complete and not refresh:
         print("skip  session (complete)")
         return True
 
     counts: dict[str, int] = {}
+    changed: list[str] = []
     failed = False
     for endpoint in SESSION_ENDPOINTS:
         try:
@@ -191,6 +234,8 @@ def fetch_session(
                 client,
                 session_dir / f"{endpoint}.json",
                 endpoint,
+                refresh,
+                changed,
                 session_key=session_key,
             )
         except FETCH_ERRORS as exc:
@@ -210,6 +255,8 @@ def fetch_session(
                 client,
                 session_dir / "starting_grid.json",
                 "starting_grid",
+                refresh,
+                changed,
                 session_key=grid_sessions[0]["session_key"],
             )
     except FETCH_ERRORS as exc:
@@ -218,7 +265,7 @@ def fetch_session(
 
     if "drivers" in counts:
         try:
-            counts |= fetch_car_data(client, session_dir, session_key)
+            counts |= fetch_car_data(client, session_dir, session_key, refresh, changed)
         except FETCH_ERRORS as exc:
             print(f"FAILED car_data: {exc}", file=sys.stderr)
             failed = True
@@ -229,9 +276,18 @@ def fetch_session(
     if failed:
         print(f"Session {session_key} incomplete, no _SUCCESS written", file=sys.stderr)
         return False
+    if complete and not changed:
+        print("unchanged: every file is identical at the source, nothing to reload")
+        return True
+    if changed:
+        print(f"CHANGED at the source: {', '.join(changed)}; the race will be rebuilt")
     write_json(
         session_dir / "_SUCCESS",
-        {"completed_at": datetime.now(UTC).isoformat(), "row_counts": counts},
+        {
+            "completed_at": datetime.now(UTC).isoformat(),
+            "row_counts": counts,
+            "changed_files": changed,
+        },
     )
     return True
 
@@ -240,6 +296,7 @@ def fetch_meeting(
     client: OpenF1Client,
     meeting: dict,
     raw_dir: UPath,
+    refresh: bool = False,
 ) -> list[bool]:
     """Fetch the meeting metadata and the `selected` sessions; one result per session."""
     try:
@@ -262,17 +319,21 @@ def fetch_meeting(
     write_json(meeting_dir / "meeting.json", meeting)
     write_json(meeting_dir / "sessions.json", sessions)
 
-    return [fetch_session(client, s, meeting_dir) for s in sessions]
+    return [fetch_session(client, s, meeting_dir, refresh) for s in sessions]
 
 
-def run(meeting_key: int, raw_dir: UPath) -> int:
-    """Fetch one race weekend into `raw_dir`; returns the number of failed sessions."""
+def run(meeting_key: int, raw_dir: UPath, refresh: bool = False) -> int:
+    """Fetch one race weekend into `raw_dir`; returns the number of failed sessions.
+
+    With `refresh`, already fetched sessions are downloaded again and compared file by
+    file (SHA-256); only a source correction leads to new files and a rebuild.
+    """
     client = OpenF1Client()
 
     meetings = client.get("meetings", {"meeting_key": meeting_key})
     if not meetings:
         sys.exit(f"No meeting with meeting_key={meeting_key}")
 
-    results = fetch_meeting(client, meetings[0], raw_dir)
+    results = fetch_meeting(client, meetings[0], raw_dir, refresh)
     print(f"Fetched {results.count(True)} of {len(results)} sessions into {raw_dir}")
     return results.count(False)
