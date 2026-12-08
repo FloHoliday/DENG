@@ -610,7 +610,7 @@ ahead. Only if that moment lies inside a pit-lane visit of one of the two cars (
 exit − lane duration, ± 20 s for the feed's delay) is the cause `pit`; otherwise
 `on_track` (or `neutralised` under a Safety Car/VSC). `cause_basis` records which rule
 decided; without a moment in the feed the lap rule is the fallback, and a gold `warn`
-check counts those cases (none so far).
+check counts those cases (4 of 3,963 pit-lap swaps in the 34 loaded races).
 
 | Validation (Singapore 2023 and 2026, 126 swaps on pit laps) | Result |
 |---|---|
@@ -788,6 +788,7 @@ feedback on the midterm:
 | W1 | **Validation only at the end.** `validate` ran after `transform` had committed, so a failed check left bad data already published to the strategist, and bronze problems surfaced only after the models were built on them.                                                                                         | Checks in every stage, run on a race's data **before** it is written (write → audit → publish), with severity error/warn and one report format.                                                                                     |
 | W2 | **Models dropped and rebuilt on every run** (`DROP SCHEMA … CASCADE`): every run recomputed all races to add one, readers were blocked until the commit (the README claimed they saw the previous version), `CASCADE` silently deleted an analyst's view on the mart, and no run recorded what it rebuilt. | Persistent tables, updated **per race**: only races with a newer input are rebuilt (`replaceWhere`), readers keep the old version until the race's commit, each run logs the races it built, a definition change needs `--full-refresh`. |
 | W4 | **One bad race blocked everything.** The transform built all races in one transaction: one duplicate key failed it, and because the bad race stayed in `raw`, every later run failed too.                                                                                                                         | Each race is built and checked on its own; a failed race publishes nothing and is retried in the next run, all other races are published. The run still ends red and names the race. A code bug still fails every race, as it should.   |
+| F1 | **The cause of a position change on a pit lap was guessed from the lap** (instructor feedback): every swap on a pit-in or pit-out lap counted as `pit`, even when the car was passed on track before it entered the pits; the "four parts add up" check cannot see this, because the total stays the same. | On a pit lap the **moment of the pass** from the timestamped position feed decides: `pit` only if it lies inside a pit-lane visit (± 20 s), otherwise `on_track` or `neutralised`; `cause_basis` records the rule, validated on 126 swaps (see [7.2](#72-facts-gold)). |
 | F2 | **Corrected historical data was never picked up** (instructor feedback): `_SUCCESS` and existing files were always reused, and deleting `_SUCCESS` alone left the old files in use. | `fetch --refresh` compares every file with the source by SHA-256 and only then replaces it and rebuilds the race; a second weekly trigger re-checks each race two weeks later (see [6.1](#61-fetch-ingestion)). |
 
 ## 11. Cloud setup (Terraform)
